@@ -34,6 +34,8 @@
       nest = final.callPackage ./nix/package.nix {};
     };
 
+    nixosModules.default = import ./nix/module.nix self;
+
     formatter = forAllSystems (pkgs: pkgs.alejandra);
   };
 }
