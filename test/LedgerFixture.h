@@ -4,6 +4,7 @@
 #pragma once
 
 #include "TestSupport.h"
+#include <nest/BalanceProjection.h>
 #include <nest/ExpenseStore.h>
 #include <nest/LedgerStore.h>
 
@@ -48,6 +49,18 @@ namespace nest::test
     Writer writer(std::chrono::year_month_day const today, std::string const& actor = kActor) const
     {
       return {.actor = actor, .epoch = _epoch, .at = std::chrono::sys_days{today}, .today = today};
+    }
+
+    Balance balance(std::chrono::year_month const month, std::chrono::year_month const currentMonth)
+    {
+      auto const res = projectBalance(connection(), month, currentMonth);
+
+      if (!res)
+      {
+        throw std::runtime_error{res.error().message};
+      }
+
+      return res->optBalance.value();
     }
 
     Result<ExpenseCreation> create(ExpenseDraft const& draft,
