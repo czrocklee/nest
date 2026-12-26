@@ -1,0 +1,421 @@
+#month-bar {
+  margin: 0 -9px 2px;
+  text-align: center;
+}
+#month-bar > div {
+  flex: 1;
+}
+#month-bar,
+#tools {
+  gap: 0;
+}
+#month-bar button,
+#tools button,
+#months button,
+#spending button {
+  padding: 0;
+  background: transparent;
+}
+#month-bar :is(#previous-month, #next-month) {
+  width: 44px;
+  font-size: 26px;
+  font-weight: 300;
+}
+#month {
+  font-size: 17px;
+  font-weight: 700;
+}
+#this-month {
+  color: var(--green);
+  font-size: 13px;
+  font-weight: 650;
+}
+#month-bar[hidden] ~ #hero,
+#month-bar[hidden] ~ #tools :is(#show-sum, #show-month-entries),
+#spending:empty,
+#sum:empty {
+  display: none;
+}
+
+/* Keep the trend in place even when refunds leave no progress bar. */
+#hero {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: minmax(18px, auto) 50px 21px auto;
+  align-items: center;
+  width: 100%;
+  padding: 13px clamp(14px, 4.8vw, 19px) 14px;
+  border-radius: 22px;
+  background: url("/birds.svg") right top 2px / min(44%, 166px) auto no-repeat,
+    linear-gradient(115deg, #113e35, #1b5146);
+  color: #fffcef;
+  font-size: 12px;
+  line-height: 18px;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+#hero.past {
+  background: url("/birds.svg") right top 2px / min(39%, 145px) auto no-repeat,
+    linear-gradient(115deg, #324c47, #3d6057);
+}
+#hero.past:lang(en) {
+  grid-template-rows: 32px 36px 21px auto;
+}
+#hero.past:lang(en) #hero-label {
+  line-height: 16px;
+}
+#hero.past:lang(en) #hero-amount {
+  font-size: min(31px, 90cqi / var(--digits));
+}
+#hero-label,
+#hero-amount,
+#progress {
+  grid-column: 1 / -1;
+}
+#hero-label {
+  width: 61%;
+  font-weight: 600;
+  opacity: 0.9;
+}
+#hero-amount {
+  font-size: min(38px, 90cqi / var(--digits));
+  font-weight: 700;
+  letter-spacing: -0.04em;
+  line-height: 1.1;
+}
+#hero:not(.short) #hero-amount::first-letter {
+  font-size: 0.62em;
+  letter-spacing: 0.1em;
+}
+#hero.short :is(#hero-label, #hero-amount) {
+  color: #ffb884;
+}
+#progress {
+  height: 5px;
+  border-radius: 6px;
+  background: #ffffff38;
+}
+#progress span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--gold);
+}
+#progress.over span {
+  background: #ff936c;
+}
+#hero-spent,
+#hero-available {
+  grid-row: 4;
+  color: #ffffffc9;
+  overflow-wrap: anywhere;
+}
+#hero-available {
+  text-align: right;
+}
+#hero b {
+  display: inline-block;
+  max-width: 100%;
+  margin-left: 3px;
+  color: white;
+  font-weight: 600;
+}
+
+#tools {
+  margin: 6px 0;
+}
+#tools button {
+  position: relative;
+  flex: 1;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 5px;
+  font-size: clamp(12px, 3.4vw, 13px);
+  font-weight: 550;
+}
+#tools button:not([hidden]) ~ button::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  height: 15px;
+  border-left: 1px solid var(--line);
+}
+#tools button::before {
+  content: "";
+  width: 17px;
+  height: 17px;
+  background: var(--green);
+  mask: var(--tool) center / contain no-repeat;
+}
+#show-sum {
+  --tool: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' stroke='black' stroke-width='1.5'><path d='M2 4h2m3 0h11M2 10h2m3 0h11M2 16h2m3 0h11'/></svg>");
+}
+#show-budget {
+  --tool: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' stroke='black' stroke-width='1.5' fill='none'><path d='M16 6V2L4 4Q2 4 2 6v9q0 2 2 2h13V6H3M17 10h-4v3h4'/></svg>");
+}
+#show-adjustment {
+  --tool: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' stroke='black' stroke-width='1.5' fill='none'><path d='M2 6h3m4 0h9M2 14h9m4 0h3'/><circle cx='7' cy='6' r='2'/><circle cx='13' cy='14' r='2'/></svg>");
+}
+#show-month-entries {
+  --tool: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' stroke='black' stroke-width='1.5' fill='none'><path d='M10 5Q6 3 2 3v12q4 0 8 2 4-2 8-2V3q-4 0-8 2v12'/></svg>");
+}
+
+#trend,
+#spending {
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--panel);
+  box-shadow: 0 2px 4px #183e310c;
+}
+#trend {
+  padding: 12px 10px 7px;
+}
+#trend p,
+#spending .heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin: 0 4px 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+#trend-title,
+#spending h2 {
+  margin: 0;
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 24px;
+}
+#trend-budget::before {
+  content: "";
+  display: inline-block;
+  width: 18px;
+  margin-right: 5px;
+  border-top: 2px dashed #d97b37;
+  vertical-align: middle;
+}
+#months {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+}
+#months button {
+  padding: 6px 0 3px;
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 18px;
+}
+#months .plot {
+  position: relative;
+  display: block;
+  height: 74px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+}
+#months .bar {
+  position: absolute;
+  inset: auto 0 0;
+  width: min(58%, 26px);
+  margin: auto;
+  border-radius: 4px 4px 0 0;
+  background: #a6cab5;
+}
+#months .budget {
+  position: absolute;
+  inset-inline: 0;
+  border-top: 1px dashed #d97b37;
+}
+#months button[aria-pressed="true"] {
+  background: var(--mint);
+  color: var(--green);
+  font-weight: 750;
+}
+#months [aria-pressed="true"] .bar {
+  background: var(--green);
+}
+
+#spending,
+#spending ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+#spending {
+  margin: 12px 0;
+  padding: 12px 14px 6px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+#spending .heading {
+  margin-inline: 0;
+}
+#spending .empty {
+  padding: 12px 0 18px;
+  color: var(--muted);
+  text-align: center;
+}
+#spending summary,
+#spending button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 50px;
+  text-align: left;
+}
+#spending summary {
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+}
+#spending summary::-webkit-details-marker {
+  display: none;
+}
+#spending summary::after,
+#spending button::after,
+#hero-label::after {
+  content: "";
+  display: inline-block;
+  width: 0.45em;
+  height: 0.45em;
+  border: solid currentColor;
+  border-width: 1px 1px 0 0;
+  transform: rotate(45deg);
+  margin-inline: 6px 4px;
+}
+#spending summary::after {
+  transform: translateY(-2px) rotate(135deg);
+  margin-left: 2px;
+  color: var(--muted);
+}
+#spending [open] > summary::after {
+  transform: translateY(2px) rotate(-45deg);
+}
+#spending .icon {
+  width: 24px;
+  height: 24px;
+}
+#spending .icon:not(.illustrated) {
+  font-size: 21px;
+}
+#spending summary .name {
+  flex: 0 0 clamp(52px, 16vw, 76px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 550;
+}
+#spending .bar {
+  flex: 1;
+  height: 7px;
+  background: var(--soft);
+  border-radius: 6px;
+}
+#spending .bar span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #6ea788;
+}
+#spending [open] > summary .bar span {
+  background: var(--green);
+}
+#spending .count {
+  width: 2.4em;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: right;
+}
+#spending .yen {
+  min-width: clamp(6ch, var(--yen), 42%);
+  max-width: 42%;
+  overflow-wrap: anywhere;
+  text-align: right;
+  font-weight: 650;
+}
+#spending summary .yen {
+  font-size: 14px;
+}
+#spending .rest > summary {
+  justify-content: center;
+  font-weight: 650;
+  color: var(--green);
+}
+#spending .rest > summary .bar {
+  display: none;
+}
+#spending details:not(.rest) > ul {
+  margin-bottom: 5px;
+  border-radius: 15px;
+  padding: 0 12px;
+  background: var(--soft);
+}
+#spending button {
+  width: 100%;
+  min-height: 47px;
+  border-radius: 0;
+}
+#spending li + li > button {
+  border-top: 1px solid var(--line);
+}
+#spending .part .name {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+#spending .all {
+  justify-content: space-between;
+  color: var(--green);
+}
+
+#sum {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  margin: 10px 0;
+  padding: 6px 14px;
+  border-radius: 16px;
+  background: var(--soft);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+#sum dt,
+#sum dd {
+  display: flex;
+  align-items: center;
+  min-height: 38px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+#sum dd {
+  justify-content: flex-end;
+  padding-left: 8px;
+  font-weight: 650;
+}
+#sum :nth-last-child(-n + 2) {
+  min-height: 50px;
+  border-top: 1px solid var(--line);
+  font-weight: 700;
+}
+#sum dd:last-child {
+  font-size: 16px;
+}
+#sum.short :nth-last-child(-n + 2) {
+  color: var(--warn);
+}
+@media (max-width: 360px) {
+  #spending {
+    padding-inline: 10px;
+  }
+  #spending summary,
+  #spending button {
+    gap: 5px;
+  }
+  #hero-label,
+  #hero-spent,
+  #hero-available {
+    font-size: 11px;
+  }
+}
