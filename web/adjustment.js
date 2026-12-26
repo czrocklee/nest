@@ -1,0 +1,167 @@
+import { $, kConflictMs } from "./dom.js";
+import { groupDigits, parseAmount, signedYen, todayInTokyo } from "./entry.js";
+import { createDialog, kRefusals, lineOf, versionOutcome } from "./settings.js";
+import { t } from "./text.js";
+
+const kMaxAdjustment = 100_000_000;
+
+const isAdjustment = (body) =>
+  Number.isInteger(body?.id) &&
+  typeof body.requestId === "string" &&
+  Number.isInteger(body.amount) &&
+  typeof body.reason === "string" &&
+  typeof body.madeOn === "string" &&
+  Number.isInteger(body.version) &&
+  (body.deletedAt === null || typeof body.deletedAt === "string");
+
+const labelOf = ({ reason, amount }) => `${reason} ${signedYen(amount)}`;
+const isSame = (adjustment, content) =>
+  ["amount", "reason", "madeOn"].every((field) => adjustment[field] === content[field]);
+
+// A null target adds an adjustment; null content deletes one.
+function matchEdit(now, { before, content, requestId }) {
+  if (now.requestId !== requestId) return null;
+  const matches = content === null ? now.deletedAt !== null : now.deletedAt === null && isSame(now, content);
+  return versionOutcome(before === null ? null : before.version, now.version, matches);
+}
+
+export const isStored = (now, edit) => matchEdit(now, edit) === "done";
+
+// The date is told only of what someone else may have changed.
+const stateOf = (adjustment) => `${adjustment.madeOn} ${labelOf(adjustment)}`;
+
+export function createAdjustment(host) {
+  const { page } = host;
+  const dialog = createDialog("adjustment", host, { describe, submit: () => save(typed()), tellAdded });
+
+  function fill({ amount, reason, madeOn }) {
+    $("adjustment-amount").value = amount === 0 ? "" : groupDigits(String(Math.abs(amount)));
+    $("adjustment-in").checked = amount >= 0;
+    $("adjustment-out").checked = amount < 0;
+    $("adjustment-reason").value = reason;
+    $("adjustment-date").value = madeOn;
+    dialog.markClean();
+  }
+
+  const typed = () => ({
+    amount: ($("adjustment-out").checked ? -1 : 1) * parseAmount($("adjustment-amount").value, kMaxAdjustment),
+    reason: lineOf($("adjustment-reason").value),
+    madeOn: $("adjustment-date").value,
+  });
+
+  const isValid = ({ amount, reason }) => amount !== 0 && reason !== "" && $("adjustment-date").validity.valid;
+
+  function describe() {
+    const { target, isBusy, isOver, isSettling } = dialog.session;
+    $("adjustment-title").textContent = target === null ? t.adjustment.add : t.adjustment.change;
+    $("adjustment-remove").hidden = target === null;
+    $("adjustment-remove").disabled = isBusy || isOver || isSettling;
+    return dialog.describeEdit(typed(), isValid, isSame);
+  }
+
+  function tellAdded(content, now) {
+    const label = labelOf(content);
+    if (now === null) {
+      return [t.join(t.about(kRefusals.restored, label), t.adjustment.check), true];
+    }
+    if (now.createdBy !== page.me.email) {
+      return [t.about(t.adjustment.taken, label), true];
+    }
+    const deleted = typeof now.deletedAt === "string";
+    if (isSame(now, content)) {
+      return [t.about(deleted ? t.adjustment.addedThenDeleted : t.adjustment.added, label), deleted];
+    }
+    const reason = deleted ? t.adjustment.wasOther(stateOf(now)) : t.dialog.now(stateOf(now));
+    return [t.join(t.about(t.adjustment.other, label), reason), true];
+  }
+
+  const refusalOf = (now, isNew) => now.deletedAt !== null
+    ? t.adjustment.gone
+    : t.adjustment[isNew ? "alreadyAdded" : "changed"](stateOf(now));
+
+  async function save(content) {
+    const { target: before, requestId } = dialog.session;
+    const isNew = before === null;
+    const edit = { before, content, requestId };
+    const answer = await dialog.sendEdit("/api/adjustments", content, {
+      label: labelOf(content ?? before),
+      read({ status, body }) {
+        const now = status === 200 ? body : body?.adjustment;
+        const isConflict = status === 409 && body?.error?.code === (isNew ? "request_id_conflict" : "version_conflict");
+        return (status === 200 || isConflict) && isAdjustment(now) ? { state: now } : null;
+      },
+      match(now) {
+        const outcome = matchEdit(now, edit);
+        return outcome === "done" && isNew && now.createdBy !== page.me.email ? "changed" : outcome;
+      },
+    });
+    const { outcome, state: now, isKept, isShown } = answer;
+    if (outcome === "done" || !isShown) {
+      if (isShown) dialog.close();
+      dialog.report(answer, {
+        done: content === null ? t.adjustment.removed : t.adjustment.saved,
+        possible: isNew ? t.adjustment.maybeAdded : t.adjustment.maybeChanged,
+        refused: isNew ? t.adjustment.notAdded : t.adjustment.notChanged,
+        check: isKept ? t.adjustment.reopen : t.adjustment.check,
+        reason: !isNew && outcome === "changed" && refusalOf(now, isNew),
+      });
+      return;
+    }
+
+    if (outcome !== "changed") return dialog.fail(answer, t.adjustment.again);
+    if (isNew && now.createdBy !== page.me.email) return dialog.end(t.adjustment.taken, outcome);
+    if (now.deletedAt !== null) return dialog.end(t.adjustment.gone, "deleted");
+
+    // Keep what was typed for a separate overwrite decision. A deletion
+    // has no draft to keep.
+    dialog.session.isStale = true;
+    dialog.session.target = now;
+    if (content === null) fill(now);
+    const say = content === null
+      ? t.adjustment.removeAgain
+      : isSame(now, content) ? t.dialog.asTyped : t.dialog.saveAgain;
+    dialog.session.status = say(refusalOf(now, isNew));
+    dialog.rest(kConflictMs);
+    dialog.render();
+  }
+
+  $("adjustment-fields").addEventListener("input", () => {
+    dialog.session.status = "";
+    dialog.render();
+  });
+  $("adjustment-remove").addEventListener("click", () => save(null));
+
+  return {
+    render: dialog.render,
+    // Without a target it adds a new one. context is the member and epoch the
+    // target was read under.
+    async open(target = null, context) {
+      dialog.open({ target }, context);
+      const next = target === null ? await dialog.nextAddition() : { requestId: target.requestId, content: target };
+      if (next === undefined) {
+        return;
+      }
+
+      const blank = { amount: 0, reason: "", madeOn: todayInTokyo() };
+      if (next === null) {
+        fill(blank);
+        dialog.end(t.adjustment.unreadable, "storage");
+        return;
+      }
+
+      const { requestId, content, isAdded } = next;
+      const status = target === null && content !== null
+        ? t.adjustment.lastUnknown
+        : isAdded ? t.adjustment.lastAdded : "";
+      Object.assign(dialog.session, { requestId, isLoaded: true, status });
+
+      $("adjustment-date").min = `${page.ledger.startMonth}-01`;
+      $("adjustment-date").max = blank.madeOn;
+      fill(content ?? blank);
+      dialog.rest();
+      dialog.render();
+    },
+    pending: dialog.pending,
+    observe: (adjustments, read) => dialog.observeAdditions(adjustments, (item) => item, read),
+  };
+}
