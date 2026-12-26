@@ -13,6 +13,8 @@ include(GNUInstallDirs)
 find_package(OpenSSL REQUIRED)
 find_package(SQLiteCpp CONFIG REQUIRED)
 find_package(glaze CONFIG REQUIRED)
+find_package(nlohmann_json CONFIG REQUIRED)
+find_package(jwt-cpp CONFIG REQUIRED)
 find_package(httplib CONFIG REQUIRED)
 
 # With NON_BLOCKING_GETADDRINFO, glibc can finish a slow lookup after
@@ -43,6 +45,16 @@ add_library(nest_core STATIC
 target_include_directories(nest_core PUBLIC include)
 target_link_libraries(nest_core PUBLIC SQLiteCpp PRIVATE glaze::glaze OpenSSL::Crypto)
 
+add_library(nest_access STATIC
+  lib/AccessVerifier.cpp
+  lib/JwksClient.cpp
+  lib/Members.cpp
+)
+target_link_libraries(nest_access
+  PUBLIC nest_core
+  PRIVATE httplib::httplib jwt-cpp::jwt-cpp nlohmann_json::nlohmann_json
+)
+
 add_library(nest_rates STATIC lib/ExchangeRate.cpp)
 target_link_libraries(nest_rates PUBLIC nest_core PRIVATE glaze::glaze httplib::httplib)
 
@@ -59,6 +71,7 @@ if(NEST_BUILD_TESTS)
   enable_testing()
 
   add_executable(nest-tests
+    test/AccessVerifierTest.cpp
     test/AdjustmentStoreTest.cpp
     test/AuditHistoryTest.cpp
     test/BillStoreTest.cpp
@@ -70,10 +83,12 @@ if(NEST_BUILD_TESTS)
     test/ExchangeRateTest.cpp
     test/ExpenseStoreTest.cpp
     test/LedgerStoreTest.cpp
+    test/MembersTest.cpp
     test/MigrationTest.cpp
   )
   target_link_libraries(nest-tests
-    PRIVATE nest_rates nest_admin_options Catch2::Catch2WithMain
+    PRIVATE nest_access nest_rates nest_admin_options Catch2::Catch2WithMain
+            jwt-cpp::jwt-cpp nlohmann_json::nlohmann_json OpenSSL::Crypto
   )
 
   include(Catch)
