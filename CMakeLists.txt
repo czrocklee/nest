@@ -114,7 +114,7 @@ if(NEST_BUILD_TESTS)
   catch_discover_tests(nest-tests)
 
   find_program(NODE_EXECUTABLE node REQUIRED)
-  foreach(suite IN ITEMS adjustment budget catalog entry editor pending settings)
+  foreach(suite IN ITEMS adjustment audit budget catalog entry editor pending settings)
     add_test(NAME web.${suite} COMMAND ${NODE_EXECUTABLE} --test ${CMAKE_CURRENT_SOURCE_DIR}/test/web/${suite}.test.mjs)
   endforeach()
 endif()
