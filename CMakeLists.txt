@@ -25,6 +25,7 @@ add_compile_options(-Wall -Wextra -Wpedantic -Werror=return-type)
 
 add_library(nest_core STATIC
   lib/AdjustmentStore.cpp
+  lib/AuditHistory.cpp
   lib/BillStore.cpp
   lib/BalanceProjection.cpp
   lib/BudgetStore.cpp
@@ -59,6 +60,7 @@ if(NEST_BUILD_TESTS)
 
   add_executable(nest-tests
     test/AdjustmentStoreTest.cpp
+    test/AuditHistoryTest.cpp
     test/BillStoreTest.cpp
     test/AdminOptionsTest.cpp
     test/BalanceProjectionTest.cpp

@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Nest Contributors
+
+#include <nest/AuditHistory.h>
+
+#include "SqliteError.h"
+#include <nest/Database.h>
+
+#include <SQLiteCpp/Exception.h>
+#include <SQLiteCpp/Statement.h>
+#include <SQLiteCpp/VariadicBind.h>
+
+#include <expected>
+#include <limits>
+
+namespace nest
+{
+  Result<AuditPage> readAuditPage(SQLite::Database& connection,
+                                  std::optional<std::int64_t> const optBeforeId,
+                                  bool const includesRecording)
+  {
+    try
+    {
+      auto query =
+        SQLite::Statement{connection,
+                          "SELECT id, at, actor, command, before_json, after_json FROM audit_log WHERE id < ? "
+                          "AND (? OR command NOT IN ('expense.create', 'expense.abandon')) ORDER BY id DESC LIMIT ?"};
+      SQLite::bind(query,
+                   optBeforeId.value_or(std::numeric_limits<std::int64_t>::max()),
+                   includesRecording ? 1 : 0,
+                   static_cast<std::int64_t>(kAuditPageSize) + 1); // one more tells whether there are older ones
+
+      auto page = AuditPage{};
+
+      while (query.executeStep())
+      {
+        if (page.entries.size() == kAuditPageSize)
+        {
+          page.hasOlder = true;
+          break;
+        }
+
+        page.entries.push_back(AuditEntry{.id = query.getColumn(0).getInt64(),
+                                          .at = query.getColumn(1).getString(),
+                                          .actor = query.getColumn(2).getString(),
+                                          .command = query.getColumn(3).getString(),
+                                          .optBefore = detail::optionalText(query.getColumn(4)),
+                                          .optAfter = detail::optionalText(query.getColumn(5))});
+      }
+
+      return page;
+    }
+    catch (SQLite::Exception const& exception)
+    {
+      return std::unexpected(detail::sqliteError(exception, "cannot read the audit log"));
+    }
+  }
+} // namespace nest
