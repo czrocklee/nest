@@ -12,6 +12,8 @@ using namespace std::chrono_literals;
 
 namespace
 {
+  constexpr auto kEventId = "0ed762d7-3f40-4493-9cd2-17cce16c5639";
+
   nlohmann::json validBody()
   {
     return {{"requestId", "6f1d0c1e-7f0a-4c6e-9d55-0123456789ab"},
@@ -43,6 +45,7 @@ TEST_CASE("parseExpenseRequest - reads and normalizes an entry")
   REQUIRE(minimalRes.has_value());
   CHECK(minimalRes->amount == 1280);
   CHECK_FALSE(minimalRes->optMerchant.has_value());
+  CHECK_FALSE(minimalRes->optEventId.has_value());
   CHECK(minimalRes->note.empty());
   CHECK(minimalRes->spentOn == 2027y / std::chrono::January / 31d);
 
@@ -167,6 +170,7 @@ TEST_CASE("parseExpenseUpdate - reads the version with the same content rules")
   CHECK(res->optMerchant == "Summit");
   CHECK(res->note == "x");
   CHECK(res->spentOn == 2027y / std::chrono::January / 31d);
+  CHECK_FALSE(res->optEventId.has_value());
 
   auto const refused = [&body](char const* const field, nlohmann::json const& value)
   {
@@ -182,6 +186,92 @@ TEST_CASE("parseExpenseUpdate - reads the version with the same content rules")
   CHECK(refused("requestId", "6f1d0c1e-7f0a-4c6e-9d55-0123456789ab"));
   body.erase("version");
   CHECK_FALSE(nest::server::parseExpenseUpdate(body.dump()).has_value());
+}
+
+TEST_CASE("Expense requests accept a canonical event ID or null on creation and replacement")
+{
+  auto draft = validBody();
+  draft["merchant"] = "Summit";
+  draft["billId"] = 7;
+  auto update = validBody();
+  update.erase("requestId");
+  update["version"] = 2;
+
+  draft["eventId"] = update["eventId"] = kEventId;
+  auto const draftRes = nest::server::parseExpenseRequest(draft.dump());
+  REQUIRE(draftRes.has_value());
+  CHECK(draftRes->optEventId == kEventId);
+  CHECK(draftRes->optBillId == 7);
+  auto const updateRes = nest::server::parseExpenseUpdate(update.dump());
+  REQUIRE(updateRes.has_value());
+  CHECK(updateRes->optEventId == kEventId);
+
+  draft["eventId"] = update["eventId"] = nullptr;
+  auto const nullDraft = nest::server::parseExpenseRequest(draft.dump());
+  REQUIRE(nullDraft.has_value());
+  CHECK_FALSE(nullDraft->optEventId.has_value());
+  auto const nullUpdate = nest::server::parseExpenseUpdate(update.dump());
+  REQUIRE(nullUpdate.has_value());
+  CHECK_FALSE(nullUpdate->optEventId.has_value());
+
+  for (auto const& bad : std::to_array<nlohmann::json>({1, "", "0ED762D7-3F40-4493-9CD2-17CCE16C5639"}))
+  {
+    checkRefused("eventId", bad);
+    update["eventId"] = bad;
+    CHECK_FALSE(nest::server::parseExpenseUpdate(update.dump()).has_value());
+  }
+}
+
+TEST_CASE("parseEventAssignment - one to two hundred distinct versioned entries")
+{
+  auto body = nlohmann::json{{"eventId", kEventId}, {"expenses", nlohmann::json::array()}};
+  auto& rows = body["expenses"];
+  for (int i = 1; i <= 201; ++i)
+  {
+    rows.push_back({{"id", i}, {"version", i + 1}});
+    if (i == 1 || i == 200)
+    {
+      auto const res = nest::server::parseEventAssignment(body.dump());
+      REQUIRE(res.has_value());
+      CHECK(res->eventId == kEventId);
+      REQUIRE(res->expenses.size() == rows.size());
+      CHECK(res->expenses.back().id == i);
+      CHECK(res->expenses.back().version == i + 1);
+    }
+  }
+  CHECK_FALSE(nest::server::parseEventAssignment(body.dump()).has_value());
+}
+
+TEST_CASE("parseEventAssignment - checks the object and each entry strictly")
+{
+  auto const refused = [](std::string const& body)
+  {
+    INFO(body);
+    auto const res = nest::server::parseEventAssignment(body);
+    REQUIRE_FALSE(res.has_value());
+    CHECK(res.error().code == nest::Error::Code::InvalidInput);
+  };
+  auto const prefix = std::string{R"({"eventId":")"} + kEventId + R"(","expenses":)";
+  for (auto const* const rows : {"null",
+                                 "[]",
+                                 R"({"id":1,"version":1})",
+                                 "[null]",
+                                 R"([{"id":1}])",
+                                 R"([{"id":1,"version":"1"}])",
+                                 R"([{"id":1.0,"version":1}])",
+                                 R"([{"id":0,"version":1}])",
+                                 R"([{"id":1,"version":-1}])",
+                                 R"([{"id":1,"version":1,"extra":true}])",
+                                 R"([{"id":1,"id":2,"version":1}])",
+                                 R"([{"id":1,"version":1},{"id":1,"version":2}])"})
+  {
+    refused(prefix + rows + "}");
+  }
+  refused(prefix + R"([{"id":1,"version":1}],"extra":1})");
+  refused(R"({"eventId":null,"expenses":[{"id":1,"version":1}]})");
+  refused(R"({"eventId":"bad","expenses":[{"id":1,"version":1}]})");
+  refused(R"({"expenses":[{"id":1,"version":1}]})");
+  refused(std::string{R"({"eventId":")"} + kEventId + R"("})");
 }
 
 TEST_CASE("Texts lose the spaces around them, whatever kind these are")

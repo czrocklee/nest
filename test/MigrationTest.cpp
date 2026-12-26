@@ -52,6 +52,40 @@ TEST_CASE("Database::open - reopening a migrated file does not reseed")
   (*databaseRes)->exclusive([](SQLite::Database& connection) { CHECK(countRows(connection, "category") == 19); });
 }
 
+TEST_CASE("Database::open - the v1 schema must include notes, event tombstones and expense links")
+{
+  for (auto const* statement : {"DROP TABLE month_memory",
+                                "ALTER TABLE life_event RENAME COLUMN deleted_at TO removed_at",
+                                "ALTER TABLE expense RENAME COLUMN event_id TO other_id"})
+  {
+    CAPTURE(statement);
+    auto const directory = nest::test::TempDirectory{};
+    auto const path = directory.path() / "nest.sqlite";
+    {
+      auto databaseRes = nest::Database::open(path);
+      REQUIRE(databaseRes.has_value());
+      (*databaseRes)->exclusive([&](SQLite::Database& connection) { connection.exec(statement); });
+    }
+
+    CHECK(codeOf(nest::Database::open(path)) == nest::Error::Code::Conflict);
+  }
+}
+
+TEST_CASE("Schema - expenses have an optional foreign key to an event")
+{
+  auto database = nest::test::TestDatabase{};
+  auto& connection = database.connection();
+  connection.exec("INSERT INTO expense (request_id, request_hash, amount, category_id, spent_on, "
+                  "created_by, created_at, updated_by, updated_at) "
+                  "VALUES ('r', 'h', 1, 1, '2027-02-01', 'a', 't', 'a', 't')");
+  CHECK(connection.execAndGet("SELECT event_id FROM expense").isNull());
+  auto const* link = "UPDATE expense SET event_id = '01234567-89ab-cdef-0123-456789abcdef'";
+  CHECK_THROWS_AS(connection.exec(link), SQLite::Exception);
+  connection.exec("INSERT INTO life_event (id, title, starts_on, ends_on) "
+                  "VALUES ('01234567-89ab-cdef-0123-456789abcdef', 'Trip', '2027-01-30', '2027-02-02')");
+  CHECK(connection.exec(link) == 1);
+}
+
 TEST_CASE("applyMigrationStep - a failing statement rolls back the whole step and keeps the old version")
 {
   auto const directory = nest::test::TempDirectory{};

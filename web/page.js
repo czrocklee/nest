@@ -4,6 +4,13 @@ import { daysBefore, entered, todayInTokyo, yen, yuan } from "./entry.js";
 import { longDay, shortDay, t } from "./text.js";
 
 export const kNoBills = { month: "", bills: [] };
+export const kNoMemories = { notes: [], events: new Map(), months: [], anniversary: null };
+
+export function indexMemories({ events, totals, ...rest }) {
+  const byId = new Map(events.map((event) => [event.id, event]));
+  for (const total of totals) byId.get(total.eventId).total = total;
+  return { ...rest, events: byId };
+}
 
 export const page = {
   me: null, // fixed when the page loads; another member means a new page
@@ -11,6 +18,7 @@ export const page = {
   categories: [],
   merchants: [], // {name, categoryId}, latest first
   bills: kNoBills, // those that come monthly, and the month they are recorded in or not
+  memories: kNoMemories,
   month: null, // the month in the overview; null follows the current one
   requestedMonth: null, // what to read, including on retry
   currentExpenses: [], // for bill checks, even when looking at a past month
@@ -77,6 +85,39 @@ export async function call(path, entry, options = {}) {
   }
 }
 
+// Like the last view, recording into an event is a choice on this device only.
+// An old choice must never tag an entry after a restore or a change of member.
+const activeKey = () => `nest-event:${page.me.email}:${page.ledger.epoch}`;
+let choice = {};
+export function forgetActiveChoice() {
+  choice = {};
+}
+
+export function setActiveEvent(id) {
+  const key = activeKey();
+  choice = { key, id };
+  try {
+    if (id) localStorage.setItem(key, id);
+    else localStorage.removeItem(key);
+  } catch {}
+}
+
+export function activeEvent(spentOn = todayInTokyo()) {
+  if (page.ledger?.status !== "active" || !page.me) return;
+  const key = activeKey();
+  if (choice.key !== key) {
+    choice = { key };
+    try { choice.id = localStorage.getItem(key); } catch {}
+  }
+  const event = page.memories.events.get(choice.id);
+  if (!event) return;
+  const today = todayInTokyo();
+  if (today > event.endsOn) setActiveEvent(null);
+  else if (today >= event.startsOn && spentOn >= event.startsOn && spentOn <= event.endsOn) return event;
+}
+
+export const eventTitle = (id) => page.memories.events.get(id)?.title;
+
 // ---------------------------------------------------------------- names
 
 export const categoryOf = (id) => page.categories.find((category) => category.id === id);
@@ -96,8 +137,8 @@ export function nameOfAnyDay(date, today = todayInTokyo()) {
 
 export const dayLabel = (date) => (date === todayInTokyo() ? t.days[0] : shortDay(date));
 
-export const labelFor = ({ spentOn, merchant }, categoryName, amount) =>
-  [dayLabel(spentOn), categoryName, merchant, amount].filter(Boolean).join(" ");
+export const labelFor = ({ spentOn, merchant, eventId }, categoryName, amount) =>
+  [dayLabel(spentOn), categoryName, merchant, eventTitle(eventId), amount].filter(Boolean).join(" ");
 
 export const isInYuan = ({ currency }) => currency === "CNY";
 
@@ -112,6 +153,6 @@ export function labelOf(entry) {
 
 // With the year, since the dialog may be about any.
 export const nameOf = (expense) =>
-  [expense.spentOn, nameOrId(expense.categoryId), expense.merchant, amountsOf(expense), expense.note]
+  [expense.spentOn, nameOrId(expense.categoryId), expense.merchant, amountsOf(expense), eventTitle(expense.eventId), expense.note]
     .filter(Boolean)
     .join(" ");

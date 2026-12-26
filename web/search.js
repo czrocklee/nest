@@ -3,6 +3,7 @@
 import { $ } from "./dom.js";
 import { datedList, editor, groupDays } from "./entries.js";
 import { yen } from "./entry.js";
+import { findMemories } from "./memories.js";
 import { nameOfAnyDay, page, read, SignedOut } from "./page.js";
 import { showSignedOut } from "./sending.js";
 import { t } from "./text.js";
@@ -18,7 +19,8 @@ export const isSearching = () => !$("search").hidden;
 const drawFound = datedList("found", nameOfAnyDay);
 
 function show(status, expenses = [], context = null) {
-  $("search-status").textContent = status;
+  const hits = findMemories(status ? $("search-text").value.trim() : "");
+  $("search-status").textContent = hits && status === t.search.nothing ? "" : status;
   drawFound(groupDays(expenses, []), context);
 }
 
@@ -82,6 +84,7 @@ $("search-text").addEventListener("input", () => {
   ++latest;
   clearTimeout(pause);
   pause = setTimeout(search, kPauseMs);
+  findMemories("");
   $("search-status").textContent = t.search.searching;
 });
 $("search-text").addEventListener("keydown", (event) => {

@@ -59,6 +59,16 @@ namespace nest::server
       return it->get<std::string>();
     }
 
+    Result<std::string> uuidField(Json const& body, char const* const name)
+    {
+      auto idRes = stringField(body, name);
+      if (!idRes || !isCanonicalUuid(*idRes))
+      {
+        return invalid(std::format("{} must be a canonical UUID", name));
+      }
+      return idRes;
+    }
+
     // What shows as nothing: Unicode's White_Space without the control characters,
     // which are refused, and the byte order mark. The page trims the same.
     constexpr auto kSpaces = std::to_array<std::string_view>(
@@ -91,14 +101,15 @@ namespace nest::server
       }
     }
 
-    // One line of user text without surrounding spaces.
+    // Only shared memories can include line breaks.
     // The JSON parser has already refused invalid UTF-8, so every byte that is
     // not a continuation byte starts a character. Control characters are
     // refused here because SQLite's length() stops at NUL and its CHECK
     // constraints would miss them.
-    Result<std::string> normalizeLine(std::string_view const field,
+    Result<std::string> normalizeText(std::string_view const field,
                                       std::string_view const text,
-                                      std::size_t const maxLength)
+                                      std::size_t const maxLength,
+                                      bool const multiline = false)
     {
       auto const line = trimmed(text);
       std::size_t length = 0;
@@ -108,7 +119,8 @@ namespace nest::server
         auto const byte = static_cast<std::uint8_t>(line[i]);
 
         // U+0080 to U+009F are encoded as C2 80 to C2 9F.
-        if (byte < 0x20U || byte == 0x7FU || (byte == 0xC2U && static_cast<std::uint8_t>(line[i + 1]) < 0xA0U))
+        if ((byte < 0x20U && !(multiline && byte == '\n')) || byte == 0x7FU ||
+            (byte == 0xC2U && static_cast<std::uint8_t>(line[i + 1]) < 0xA0U))
         {
           return invalid(std::format("{} contains a control character", field));
         }
@@ -139,7 +151,13 @@ namespace nest::server
       }
 
       return stringField(body, name)
-        .and_then([name, maxLength](std::string const& text) { return normalizeLine(name, text, maxLength); });
+        .and_then([name, maxLength](std::string const& text) { return normalizeText(name, text, maxLength); });
+    }
+
+    Result<std::string> memoryText(Json const& body, char const* const name)
+    {
+      return stringField(body, name)
+        .and_then([name](std::string const& text) { return normalizeText(name, text, kMaxMemoryLength, true); });
     }
 
     // nlohmann_json throws on syntax errors, invalid UTF-8 and trailing input.
@@ -160,13 +178,17 @@ namespace nest::server
 
       try
       {
-        std::size_t keys = 0;
+        std::size_t unmatchedKeys = 0;
         auto body = Json::parse(text,
-                                [&](int const depth, Json::parse_event_t const event, Json&)
+                                [&](int, Json::parse_event_t const event, Json& value)
                                 {
-                                  if (depth == 1 && event == Json::parse_event_t::key)
+                                  if (event == Json::parse_event_t::key)
                                   {
-                                    ++keys;
+                                    ++unmatchedKeys;
+                                  }
+                                  else if (event == Json::parse_event_t::object_end)
+                                  {
+                                    unmatchedKeys -= value.size();
                                   }
                                   return true;
                                 });
@@ -176,7 +198,7 @@ namespace nest::server
           return invalid("the request body must be a JSON object");
         }
 
-        if (keys != body.size())
+        if (unmatchedKeys != 0)
         {
           return invalid("the request body repeats a field");
         }
@@ -230,10 +252,10 @@ namespace nest::server
         return std::unexpected(bodyRes.error());
       }
 
-      auto idRes = stringField(*bodyRes, "requestId");
-      if (!idRes || !isCanonicalUuid(*idRes))
+      auto idRes = uuidField(*bodyRes, "requestId");
+      if (!idRes)
       {
-        return invalid("requestId must be a canonical UUID");
+        return std::unexpected(idRes.error());
       }
       return read(*bodyRes, Draft{.requestId = std::move(*idRes)});
     }
@@ -312,6 +334,16 @@ namespace nest::server
         return std::unexpected(dateRes.error());
       }
       content.spentOn = *dateRes;
+
+      if (hasField(body, "eventId"))
+      {
+        auto idRes = uuidField(body, "eventId");
+        if (!idRes)
+        {
+          return std::unexpected(idRes.error());
+        }
+        content.optEventId = std::move(*idRes);
+      }
       return content;
     }
 
@@ -499,14 +531,53 @@ namespace nest::server
   {
     return parseDraft<ExpenseDraft>(
       body,
-      {"requestId", "amount", "currency", "categoryId", "merchant", "note", "spentOn", "billId"},
+      {"requestId", "amount", "currency", "categoryId", "merchant", "note", "spentOn", "billId", "eventId"},
       readExpenseDraft);
   }
 
   Result<ExpenseUpdate> parseExpenseUpdate(std::string_view const body)
   {
     return parseUpdate<ExpenseUpdate>(
-      body, {"version", "amount", "currency", "categoryId", "merchant", "note", "spentOn"}, readExpense);
+      body, {"version", "amount", "currency", "categoryId", "merchant", "note", "spentOn", "eventId"}, readExpense);
+  }
+
+  Result<EventAssignment> parseEventAssignment(std::string_view const body)
+  {
+    auto const bodyRes = parseObject(body, {"eventId", "expenses"});
+    if (!bodyRes)
+    {
+      return std::unexpected(bodyRes.error());
+    }
+
+    auto eventRes = uuidField(*bodyRes, "eventId");
+    if (!eventRes)
+    {
+      return std::unexpected(eventRes.error());
+    }
+
+    auto const rows = bodyRes->find("expenses");
+    if (rows == bodyRes->end() || !rows->is_array() || rows->empty() || rows->size() > kMaxEventAssignmentSize)
+    {
+      return invalid(std::format("expenses must be an array of 1 to {} entries", kMaxEventAssignmentSize));
+    }
+
+    auto assignment = EventAssignment{.eventId = std::move(*eventRes)};
+    assignment.expenses.reserve(rows->size());
+    for (auto const& row : *rows)
+    {
+      auto const idRes = integerField(row, "id");
+      auto const versionRes = integerField(row, "version");
+      if (row.size() != 2 || !idRes || *idRes <= 0 || !versionRes || *versionRes <= 0)
+      {
+        return invalid("each expense must have only a positive integer id and version");
+      }
+      if (std::ranges::contains(assignment.expenses, *idRes, &ExpenseVersion::id))
+      {
+        return invalid("expenses must not repeat an id");
+      }
+      assignment.expenses.push_back({.id = *idRes, .version = *versionRes});
+    }
+    return assignment;
   }
 
   Result<std::int64_t> parseVersionRequest(std::string_view const body)
@@ -561,6 +632,41 @@ namespace nest::server
             .transform([&](std::chrono::year_month const asOf)
                        { return BudgetPut{.edit = *editRes, .expectedAsOfMonth = asOf}; });
         });
+  }
+
+  Result<MonthMemory> parseMonthMemory(std::string const& month, std::string_view const body)
+  {
+    auto const json = parseObject(body, {"text", "version"});
+    if (!json || !parseMonth(month))
+    {
+      return invalid("expected a month and a memory");
+    }
+    auto const version = integerField(*json, "version");
+    if (!version || *version < 0)
+    {
+      return invalid("expected a non-negative version");
+    }
+    return memoryText(*json, "text")
+      .transform([&](std::string text) { return MonthMemory{month, std::move(text), *version}; });
+  }
+
+  Result<LifeEvent> parseLifeEvent(std::string const& id, std::string_view const body)
+  {
+    auto const json = parseObject(body, {"title", "note", "startsOn", "endsOn", "version"});
+    if (!json || !isCanonicalUuid(id))
+    {
+      return invalid("expected an event and a canonical UUID");
+    }
+    auto const version = integerField(*json, "version");
+    auto const start = dateField(*json, "startsOn");
+    auto const end = dateField(*json, "endsOn");
+    auto const title = requiredLine(*json, "title", kMaxEventTitleLength);
+    auto const note = memoryText(*json, "note");
+    if (!version || *version < 0 || !start || !end || *start > *end || !title || !note)
+    {
+      return invalid("expected an event title, date range, note and non-negative version");
+    }
+    return LifeEvent{id, *title, *note, formatDate(*start), formatDate(*end), *version};
   }
 
   Result<LedgerSetup> parseLedgerSetup(std::string_view const body)

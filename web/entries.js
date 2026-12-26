@@ -8,7 +8,7 @@ import { createEditor } from "./editor.js";
 import { isPartOf, signedYen, todayInTokyo, total, yen, yuan } from "./entry.js";
 import { startRefund } from "./form.js";
 import { clearDone, clearReceipt, done, tellDone, toast } from "./messages.js";
-import { app, call, categoryOf, isInYuan, nameOf, nameOfDay, page, recorderOf } from "./page.js";
+import { app, call, categoryOf, eventTitle, isInYuan, nameOf, nameOfDay, page, recorderOf } from "./page.js";
 import { makeWaiting } from "./sending.js";
 import { longMonth, t, weekdayOf } from "./text.js";
 import { review, reviewing } from "./twins.js";
@@ -94,16 +94,16 @@ export function groupDays(expenses, adjustments, { waiting = [], loaded, today }
   if (today) day(today);
   for (const expense of expenses) day(expense.spentOn).expenses.push(expense);
   for (const adjustment of adjustments) day(adjustment.madeOn).adjustments.push(adjustment);
-  for (const entry of waiting.toReversed()) {
-    const { spentOn } = JSON.parse(entry.body);
-    if (loaded.has(spentOn.slice(0, 7))) day(spentOn).waiting.push(entry);
+  for (const row of waiting.toReversed()) {
+    const { spentOn } = row.request;
+    if (loaded.has(spentOn.slice(0, 7))) day(spentOn).waiting.push(row);
   }
   return new Map([...days].sort(([a], [b]) => b.localeCompare(a)));
 }
 
 // The Record preview stops after three rows, but still shows whole-day totals.
 export function* rowsOf({ waiting, adjustments, expenses }, context) {
-  for (const entry of waiting) yield makeWaiting(entry, true);
+  for (const row of waiting) yield makeWaiting(row, true);
   for (const adjustment of adjustments) yield makeAdjustment(adjustment, context);
   for (const expense of expenses) yield makeExpense(expense, context);
 }
@@ -120,7 +120,8 @@ export function dayList(id, makeRows) {
     const next = new Map();
     for (const [date, group] of days) {
       const checks = group.expenses.map(({ id }) => id).filter(reviewing);
-      const key = JSON.stringify([group, checks]);
+      const titles = group.expenses.map(({ eventId }) => eventTitle(eventId));
+      const key = JSON.stringify([group, checks, titles]);
       const old = shown.get(date);
       const keep = scope === nextScope && old?.key === key;
       next.set(date, keep ? old : { key, nodes: makeRows(date, group, context, today) });
@@ -145,6 +146,7 @@ export function dayList(id, makeRows) {
 export function datedList(id, nameOfDate) {
   return dayList(id, (date, group, context, today) => {
     const title = element("li", "day", `${nameOfDate(date, today)} ${weekdayOf(date)}`);
+    title.dataset.date = date;
     return [title, ...rowsOf(group, context)];
   });
 }
@@ -170,7 +172,7 @@ function makeExpense(expense, context) {
       [expense.merchant !== null && category?.name, isInYuan(expense) && yuan(expense.originalAmount)]
         .filter(Boolean)
         .join(" "),
-      expense.note,
+      [eventTitle(expense.eventId), expense.note].filter(Boolean).join(" · "),
     ),
     reviewing(expense.id) ? element("span", "who warn", t.nav.check) : element("span", "who", recorderOf(expense)),
     element("span", expense.amount < 0 ? "yen back" : "yen", yen(expense.amount)),

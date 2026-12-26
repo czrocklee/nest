@@ -1,7 +1,7 @@
 // What a command in the audit log did, in words (design §7.4, §10.2).
 
 import { signedYen, todayInTokyo, yen } from "./entry.js";
-import { amountsOf, categoryOf, nameOrId } from "./page.js";
+import { amountsOf, categoryOf, eventTitle, nameOrId } from "./page.js";
 import { longDay, longMonth, shortDay, t } from "./text.js";
 
 // No "yesterday" here: that would be read as the day of the change.
@@ -17,13 +17,29 @@ const kKinds = {
       merchant === undefined
         ? [iconOf(categoryId), nameOrId(categoryId)]
         : [iconOf(categoryId), merchant, nameOrId(categoryId)],
-    sum: (expense) => [amountsOf(expense), dateOf(expense.spentOn), expense.note].filter(Boolean).join(" "),
+    sum: (expense) => [amountsOf(expense), dateOf(expense.spentOn), expense.note, eventTitle(expense.eventId)].filter(Boolean).join(" "),
     fields: (expense) => [
       [t.amount, amountsOf(expense)],
       [t.date, expense.spentOn, dateOf],
       [t.category, expense.categoryId, nameOrId],
       [t.merchant, expense.merchant, describeText],
       [t.note, expense.note, describeText],
+      [t.memory.event, expense.eventId, (id) => eventTitle(id) ?? id ?? t.history.none],
+    ],
+  },
+  memory: {
+    name: ({ month }) => ["✎", longMonth(month), t.memory.title],
+    sum: ({ text }) => text,
+    fields: ({ text }) => [[t.note, text, describeText]],
+  },
+  event: {
+    name: ({ title }) => ["✦", title, t.memory.event],
+    sum: ({ startsOn, endsOn, note }) => `${dateOf(startsOn)} – ${dateOf(endsOn)} ${note}`,
+    fields: ({ title, startsOn, endsOn, note }) => [
+      [t.memory.name, title],
+      [t.memory.start, startsOn, dateOf],
+      [t.memory.end, endsOn, dateOf],
+      [t.note, note, describeText],
     ],
   },
   adjustment: {
@@ -94,6 +110,13 @@ export function describeAudit({ at, command, before, after }) {
   if (command === "ledger.setup") {
     const text = t.history.setup(longMonth(after.startMonth), yen(after.initialBudget));
     return { icon: "📒", name: t.history.ledger, lines: [text] };
+  }
+
+  if (command === "event.assign") {
+    return {
+      icon: "✦", name: eventTitle(after.eventId) ?? after.eventId, kind: t.memory.event,
+      lines: [t.memory.assigned(after.expenses.length)],
+    };
   }
 
   if (command === "expense.abandon") {

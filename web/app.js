@@ -10,9 +10,10 @@ import { monthWithin, regroup, todayInTokyo, total } from "./entry.js";
 import { change, forgetYuan, renderDraft, updateChoices } from "./form.js";
 import { isHistoryShown, readHistory, resetHistory } from "./history.js";
 import { earlierMonths, listDays, renderDays, resetDays } from "./journal.js";
+import { renderMemories, resetMemories } from "./memories.js";
 import { clearComplaint, complain } from "./messages.js";
 import { renderBalance, renderOverview, renderTrend } from "./overview.js";
-import { app, kNoBills, page, read, SignedOut } from "./page.js";
+import { app, forgetActiveChoice, indexMemories, kNoBills, kNoMemories, page, read, SignedOut } from "./page.js";
 import { isSearching, resetSearch, search } from "./search.js";
 import { renderSetup } from "./setup.js";
 import { enableSheets } from "./sheets.js";
@@ -62,7 +63,9 @@ Object.assign(app, {
 
 // Requests can straddle midnight or a write by either member. Check both
 // the month listed and the current one, whose balance stays in the header.
-function agree({ current, listed, months, catalogue, trend, bills }) {
+function agree({ current, listed, months, catalogue, trend, bills, memories }, epoch) {
+  if (memories.epoch !== epoch) return false;
+  const { events } = memories;
   if (trend.at(-1)?.month !== current.month || bills.month !== current.month || !billsAgree(bills, current.expenses)) {
     return false;
   }
@@ -76,11 +79,14 @@ function agree({ current, listed, months, catalogue, trend, bills }) {
   }
   const ids = new Set(catalogue.categories.map(({ id }) => id));
   return months.every(({ month, expenses, adjustments, summary, matches }) => {
-    if (!matches || expenses.some(({ categoryId }) => !ids.has(categoryId))) return false;
+    if (!matches || expenses.some(({ categoryId, eventId }) => !ids.has(categoryId) || (eventId && !events.has(eventId)))) return false;
     const totals = summary ?? (month === current.month ? current.summary : null);
     if (!totals) return true; // journal or duplicate check only
+    const remembered = memories.months.find((row) => row.month === month);
+    const live = total(expenses);
     return (
-      total(expenses).amount === totals.spent &&
+      live.amount === totals.spent &&
+      live.amount === (remembered?.amount ?? 0) && live.count === (remembered?.count ?? 0) &&
       total(adjustments).amount === totals.adjusted &&
       trend.every((row) => row.month !== month || (row.spent === totals.spent && row.base === totals.base))
     );
@@ -116,19 +122,20 @@ async function readLists(ledger) {
   const journal = [null, ...earlierMonths(today, ledger.startMonth)];
   const backdated = checks.map(({ month }) => month).filter((month) => !today.startsWith(month));
   const requested = [...new Set([...journal, selected, ...backdated])];
-  const [months, catalogue, { merchants }, bills, { months: trend }] = await Promise.all([
+  const [months, catalogue, { merchants }, bills, { months: trend }, memories] = await Promise.all([
     Promise.all(requested.map((month) => readMonth(month, selected))),
     read("/api/categories"),
     read("/api/merchants"),
     read("/api/bills"),
     read("/api/trend"),
+    read("/api/memories").then(indexMemories),
   ]);
   return {
     months,
     current: months[0],
     listed: months[requested.indexOf(selected)],
     journal: months.slice(0, journal.length),
-    checks, catalogue, merchants, bills, trend,
+    checks, catalogue, merchants, bills, trend, memories,
   };
 }
 
@@ -137,7 +144,7 @@ function showInactive(ledger = null) {
   wasReviewShown = false;
   changingMonth = false;
   Object.assign(page, {
-    ledger, bills: kNoBills, currentExpenses: [], month: null, requestedMonth: null, showsDeleted: false,
+    ledger, bills: kNoBills, memories: kNoMemories, currentExpenses: [], month: null, requestedMonth: null, showsDeleted: false,
   });
   // During a restore the disabled form keeps the draft's button order until the new catalog arrives.
   if (ledger !== null) {
@@ -149,6 +156,7 @@ function showInactive(ledger = null) {
   resetDays();
   resetSearch();
   resetHistory();
+  resetMemories();
   redraw("spending");
   $("show-deleted").setAttribute("aria-pressed", "false");
   $("spent").replaceChildren();
@@ -171,7 +179,7 @@ function showActive(ledger, lists, known, addingAdjustments, addingCategories) {
   const { categories } = catalogue;
   const { epoch } = ledger;
   const context = { member: page.me.email, epoch };
-  Object.assign(page, { ledger, categories, merchants, bills, currentExpenses: current.expenses });
+  Object.assign(page, { ledger, categories, merchants, bills, memories: lists.memories, currentExpenses: current.expenses });
   page.month = listed === current ? null : listed.month;
   renderSetup();
   forgetRecorded(known);
@@ -184,6 +192,7 @@ function showActive(ledger, lists, known, addingAdjustments, addingCategories) {
   renderEntries(listed, context);
   renderOverview(listed, listed === current);
   renderTrend(trend, listed.month);
+  renderMemories(listed);
   renderDraft();
   adjustments.observe(months.flatMap((month) => month.adjustments), { epoch, attempts: addingAdjustments });
   catalog.observe(categories, { epoch, attempts: addingCategories });
@@ -270,7 +279,7 @@ async function refresh({ isAgain = false } = {}) {
       return;
     }
 
-    if (!agree(lists)) {
+    if (!agree(lists, ledger.epoch)) {
       if (!isAgain) {
         await refresh({ isAgain: true });
       } else {
@@ -417,6 +426,12 @@ $("show-budget").addEventListener("click", () => budget.open());
 $("show-adjustment").addEventListener("click", () => adjustments.open());
 
 enableSheets();
+window.addEventListener("storage", ({ key }) => {
+  if (key === null || key.startsWith("nest-event:")) {
+    forgetActiveChoice();
+    renderDraft();
+  }
+});
 
 // Each in its own language, for whoever cannot read this one.
 $("languages").append(

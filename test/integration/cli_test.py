@@ -175,7 +175,12 @@ with tempfile.TemporaryDirectory(prefix="nest-cli-test-") as tmp_name:
     for method, path, expected_status, expected_code in (
         *(("GET", path, 401, "unauthenticated") for path in
           ("/api/me", "/api/ledger", "/api/categories", "/api/merchants", "/api/summary", "/api/expenses",
-           "/api/budget-changes", "/api/adjustments", "/api/trend", "/api/search?q=a", "/api/audit")),
+           "/api/budget-changes", "/api/adjustments", "/api/trend", "/api/search?q=a", "/api/audit",
+           "/api/memories", f"/api/events/{uuid.uuid4()}/expenses")),
+        ("PUT", "/api/memories/2020-01", 401, "unauthenticated"),
+        ("PUT", f"/api/events/{uuid.uuid4()}", 401, "unauthenticated"),
+        ("DELETE", f"/api/events/{uuid.uuid4()}", 401, "unauthenticated"),
+        ("POST", "/api/event-assignments", 401, "unauthenticated"),
         ("GET", "/api/no-such-endpoint", 404, "not_found"),
         ("POST", "/api/no-such-endpoint", 404, "not_found"),
         ("DELETE", "/api/no-such-endpoint", 404, "not_found"),
@@ -297,7 +302,7 @@ with tempfile.TemporaryDirectory(prefix="nest-cli-test-") as tmp_name:
     status, body = post(first)
     check(status == 201 and body["createdBy"] == "member.a@example.test" and body["createdByName"] == "A"
           and body["amount"] == 1280 and body["merchant"] == "Summit" and body["modified"] is False
-          and body["deletedAt"] is None, "POST /api/expenses records an entry", (status, body))
+          and body["eventId"] is None and body["deletedAt"] is None, "POST /api/expenses records an entry", (status, body))
     status, replay = post(first, X_Nest_Member="Member.A@example.test")
     check(status == 200 and replay == body, "the same request again is a replay", (status, replay))
 
@@ -345,6 +350,7 @@ with tempfile.TemporaryDirectory(prefix="nest-cli-test-") as tmp_name:
     for name, bad in {"numeric string": entry(amount="100"), "fraction": entry(amount=1.5),
                       "impossible date": entry(spentOn="2027-02-30"), "future date": entry(spentOn="9999-01-01"),
                       "date before the start": entry(spentOn="2019-12-31"), "unknown category": entry(categoryId=99),
+                      "numeric event": entry(eventId=1), "bad event UUID": entry(eventId="trip"),
                       "malformed": "{", "empty": "", "invalid UTF-8": json.dumps(entry(note="?")).encode().replace(b"?", b"\xff"),
                       "NUL suffix": json.dumps(entry()).encode() + b"\0{}",
                       "repeated amount": json.dumps(entry())[:-1] + ', "amount": 999}',
@@ -470,11 +476,92 @@ with tempfile.TemporaryDirectory(prefix="nest-cli-test-") as tmp_name:
     check([e["version"] for e in fetch(port, "/api/expenses", auth_a)[1]["expenses"] if e["id"] == entry_id] == [4],
           "and none of these changed the entry")
 
+    # Month notes and events are shared, including the entries assigned to them.
+    def memory(method: str, path: str, body: object = None, **headers: str) -> tuple[int | None, dict]:
+        return alter(method, "", body, resource=path, **headers)
+
+    def memory_conflict(method: str, path: str, draft: dict | None, current: dict | None) -> None:
+        conflict = refused(f"stale {method} {path}", memory(method, path, draft), 409, "version_conflict")
+        check(set(conflict) == {"error", "epoch", "current"} and conflict["epoch"] == epoch and conflict["current"] == current,
+              "a conflict returns just this record in its ledger", conflict)
+
+    this_month = today[:7]
+    event_id = str(uuid.uuid4())
+    month_path, event_path = f"memories/{this_month}", f"events/{event_id}"
+    note = {"text": "Our trip\n京都", "version": 0}
+    trip = {"title": "Kyoto", "startsOn": today, "endsOn": today, "note": "By train", "version": 0}
+    for path, draft in ((month_path, note), (event_path, trip)):
+        check_write_headers(memory, "PUT", path, draft)
+    for path, bad in (
+        ("memories/2020-13", note), ("events/trip", trip),
+        *((month_path, note | fields) for fields in ({"text": 1}, {"text": "x" * 501}, {"version": "0"})),
+        *((event_path, trip | fields) for fields in
+          ({"title": "x" * 65}, {"note": None}, {"startsOn": "2020-02-30"}, {"endsOn": "2020-01-01"},
+           {"version": False}, {"id": event_id})),
+    ):
+        refused(f"PUT {path} with {bad}", memory("PUT", path, bad), 400, "invalid_input")
+    invalid_query("/api/events/trip/expenses")
+    stored_note = note | {"month": this_month, "version": 1}
+    stored_trip = trip | {"id": event_id, "version": 1}
+    memory_conflict("PUT", month_path, note | {"version": 1}, None)
+    check(memory("PUT", month_path, note) == (200, stored_note), "PUT saves a multiline month note")
+    check(memory("PUT", event_path, trip) == (200, stored_trip), "PUT saves an event")
+    status, memories, _ = fetch(port, "/api/memories", auth_a)
+    check(status == 200 and memories == {"epoch": epoch, "notes": [stored_note], "events": [stored_trip],
+                                         "months": [{"month": this_month, "count": 3, "amount": 1710}],
+                                         "totals": [], "anniversary": None}, "the other member sees both", memories)
+    memory_conflict("PUT", month_path, note | {"text": "new"}, stored_note)
+    memory_conflict("PUT", event_path, trip | {"title": "new"}, stored_trip)
+    memory_conflict("DELETE", f"{event_path}?version=2", None, stored_trip)
+    deletion = f"{event_path}?version=1"
+    check_write_headers(memory, "DELETE", deletion, None)
+    refused("an event deletion needs a version", memory("DELETE", event_path), 400, "invalid_input")
+    status, linked = post(entry(eventId=event_id))
+    check(status == 201 and linked["eventId"] == event_id, "POST links an entry", linked)
+    refused("a linked event cannot be deleted", memory("DELETE", deletion), 400, "invalid_input")
+    status, unlinked = alter("PUT", str(linked["id"]), content)
+    check(status == 200 and unlinked["eventId"] is None, "PUT without an event unlinks the entry", unlinked)
+    check(memory("DELETE", deletion)[0] == 200 and not fetch(port, "/api/memories", auth_a)[1]["events"],
+          "DELETE removes the unlinked event")
+    memory_conflict("DELETE", deletion, None, None)
+    memory_conflict("PUT", event_path, trip, None)
+
+    event_id = str(uuid.uuid4())
+    anniversary = "2020" + today[4:]  # A leap year also covers February 29.
+    check(memory("PUT", f"events/{event_id}", trip | {"startsOn": anniversary})[0] == 200, "another event is saved")
+    status, linked = alter("PUT", str(entry_id), content | {"version": 4, "eventId": event_id})
+    check(status == 200 and linked["eventId"] == event_id, "PUT links an entry", linked)
+    status, earlier = post(entry(spentOn=anniversary, categoryId=1, amount=20))
+    check(status == 201, "an earlier entry for the same day of the year", earlier)
+    selected = {"id": unlinked["id"], "version": 2}
+    batch = {"eventId": event_id, "expenses": [selected, {"id": earlier["id"], "version": 1}]}
+    check_write_headers(memory, "POST", "event-assignments", batch)
+    for bad in ([], [selected | {"version": "2"}], [selected | {"id": True}], [selected | {"amount": 1}]):
+        refused(f"invalid selection {bad}", memory("POST", "event-assignments", batch | {"expenses": bad}),
+                400, "invalid_input")
+    refused("a batch cannot overwrite a link", memory("POST", "event-assignments", batch | {
+        "expenses": [selected, {"id": entry_id, "version": 5}]}), 409, "version_conflict")
+    check(memory("POST", "event-assignments", batch) == (200, {"count": 2}), "the first entry was still unassigned")
+    assigned = unlinked | {"eventId": event_id, "version": 3}
+    older = earlier | {"eventId": event_id, "version": 2, "modified": True}
+    status, body, _ = fetch(port, f"/api/events/{event_id}/expenses", auth_a)
+    check(status == 200 and body == {"expenses": [assigned, linked, older]}, "an event lists entries across months", body)
+    status, body, _ = fetch(port, "/api/memories", auth_a)
+    check(status == 200 and body["totals"] == [{"eventId": event_id, "count": 3, "amount": 2000}]
+          and body["months"] == [{"month": anniversary[:7], "count": 1, "amount": 20},
+                                 {"month": this_month, "count": 4, "amount": 2700}]
+          and body["anniversary"] == {"spentOn": anniversary, "merchant": "Summit", "note": "",
+                                      "eventId": event_id, "amount": 20}, "event and month totals and anniversary", body)
+    history = fetch(port, "/api/audit", auth_a)[1]["entries"]
+    check(history[0]["command"] == "event.assign" and history[0]["actorName"] == "B"
+          and history[0]["after"] == batch | {"expenses": [selected | {"version": 3}, {"id": earlier["id"], "version": 2}]}
+          and {"event.put", "event.delete", "memory.put"} <= {row["command"] for row in history},
+          "history includes the memories and the new versions of assigned entries", history[0])
+
     # The budget. The ledger began in 2020-01 with 100000 a month.
     def budget(method: str, path: str, body: object = None, **headers: str) -> tuple[int | None, dict]:
         return alter(method, path.removeprefix("/"), body, resource="budget-changes", **headers)
 
-    this_month = today[:7]
     status, body, _ = fetch(port, "/api/budget-changes", auth_a)
     check(status == 200 and body["revision"] == 1 and [(change["effectiveMonth"], change["amount"], change["setBy"])
                                                        for change in body["changes"]] ==

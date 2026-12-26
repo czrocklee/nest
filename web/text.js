@@ -60,6 +60,9 @@ export const weekdayOf = formatter({ weekday: "short" });
 export const shortDay = formatter({ month: "short", day: "numeric" });
 export const longDay = formatter({ year: "numeric", month: "short", day: "numeric" });
 
+const range = new Intl.DateTimeFormat(t.tag, { timeZone: "UTC", year: "numeric", month: "short", day: "numeric" });
+export const dateRange = (from, to) => range.formatRange(new Date(from), new Date(to));
+
 // Of an instant, as "14:05" where the household lives.
 const formatTime = new Intl.DateTimeFormat(t.tag, {
   timeZone: "Asia/Tokyo",

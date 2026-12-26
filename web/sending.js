@@ -12,7 +12,7 @@ import {
   todayInTokyo,
   yen,
 } from "./entry.js";
-import { change, clock, draft, fillForm, isInForm, leaveDraft, renderDraft } from "./form.js";
+import { change, clock, draft, fillForm, isInForm, leaveDraft, readyDraft, renderDraft } from "./form.js";
 import { clearComplaint, clearNotice, clearPending, clearReceipt, dismissAction, notify, toast } from "./messages.js";
 import {
   amountsOf,
@@ -20,6 +20,7 @@ import {
   call,
   categoryOf,
   dayLabel,
+  eventTitle,
   isInYuan,
   labelFor,
   labelOf,
@@ -187,14 +188,14 @@ export async function keep(content, { canAdd, onBlocked } = {}) {
 }
 
 // The button is enabled only when the entry is whole, including its date.
-const submit = () =>
+const submit = (content) =>
   settling(async () => {
     // A draft offered in a replacement ledger may now be in its original one.
-    const { corrects } = draft;
+    const { corrects } = content;
     if (originalIsBack(corrects) && !(await abandon(corrects))) {
       return;
     }
-    const entry = await keep(draft);
+    const entry = await keep(content);
 
     if (entry !== null) {
       stopClock(entry);
@@ -642,6 +643,7 @@ async function edit(entry, abandoned) {
     isRefund: amount < 0,
     merchant,
     categoryId,
+    eventId: request.eventId,
     chosenFrom: { epoch: entry.epoch, name: entry.categoryName },
     spentOn,
     startedAt: sample?.startedAt ?? clock(),
@@ -678,25 +680,28 @@ function cancelDraft() {
 // The queue also holds entries needing a decision. Only those still to be
 // sent to this ledger belong in its daily list, separate from booked sums.
 export function renderWaiting() {
-  const shown = waiting.filter((entry) => !fresh.has(entry.requestId) && !isInForm(entry));
-  const stopped = shown.filter((entry) => entry.review !== undefined).length;
+  const shown = waiting.filter((entry) => !fresh.has(entry.requestId) && !isInForm(entry)).map((entry) => {
+    const request = JSON.parse(entry.body);
+    const event = entry.epoch === page.ledger?.epoch ? eventTitle(request.eventId) : undefined;
+    return { entry, request, event };
+  });
+  const stopped = shown.filter(({ entry }) => entry.review !== undefined).length;
   $("unsent").textContent = stopped ? t.waiting.stoppedCount(stopped) : shown.length ? t.waiting.count(shown.length) : "";
-  redraw("waiting", [shown, page.categories, todayInTokyo()], () =>
-    shown.length ? [element("li", "day", t.waiting.title), ...shown.map((entry) => makeWaiting(entry))] : [],
+  redraw("waiting", [shown, page.categories, page.ledger?.epoch, todayInTokyo()], () =>
+    shown.length ? [element("li", "day", t.waiting.title), ...shown.map((row) => makeWaiting(row))] : [],
   );
   app.renderBills();
-  app.renderDays(shown.filter((entry) => !entry.review && entry.epoch === page.ledger?.epoch));
+  app.renderDays(shown.filter(({ entry }) => !entry.review && entry.epoch === page.ledger?.epoch));
 }
 
-export function makeWaiting(entry, inDay = false) {
-  const request = JSON.parse(entry.body);
+export function makeWaiting({ entry, request, event }, inDay = false) {
   const { spentOn, merchant, categoryId } = request;
   const status = entry.review === undefined ? dayLabel(spentOn) : t.waiting.stopped;
   const icon = categoryOf(categoryId)?.icon ?? "";
   const item = action("", () => present(entry));
   item.className = "item pending";
   item.append(
-    makeWhat(icon, merchant ?? entry.categoryName, merchant && entry.categoryName),
+    makeWhat(icon, merchant ?? entry.categoryName, merchant && entry.categoryName, event),
     element("span", "who warn", inDay ? t.waiting.title : status),
     element("span", "yen", entered(request)),
   );
@@ -704,12 +709,8 @@ export function makeWaiting(entry, inDay = false) {
 }
 
 $("submit").addEventListener("click", () => {
-  // Midnight may have passed since the last key. Show the new date label before recording.
-  if ($("date").max !== todayInTokyo()) {
-    renderDraft();
-    return;
-  }
-  submit();
+  const content = readyDraft();
+  if (content) submit(content);
 });
 $("mark").addEventListener("click", () => {
   const held = draft;

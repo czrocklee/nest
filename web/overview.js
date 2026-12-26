@@ -54,7 +54,9 @@ export function renderTrend(months, listed) {
     }),
   );
 
+  const marked = new Set(page.memories.notes.filter(({ text }) => text).map(({ month }) => month));
   for (const button of $("months").children) {
+    button.classList.toggle("noted", marked.has(button.dataset.month));
     button.setAttribute("aria-pressed", String(button.dataset.month === listed));
   }
 }

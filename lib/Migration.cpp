@@ -50,6 +50,24 @@ CREATE TABLE category (
   version     INTEGER NOT NULL DEFAULT 1
 ) STRICT)sql",
       R"sql(
+CREATE TABLE month_memory (
+  month   TEXT    NOT NULL PRIMARY KEY CHECK (month GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]'),
+  text    TEXT    NOT NULL CHECK (length(text) <= 500),
+  version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0)
+) STRICT)sql",
+      R"sql(
+CREATE TABLE life_event (
+  id         TEXT    NOT NULL PRIMARY KEY CHECK (id GLOB '????????-????-????-????-????????????'
+                     AND length(replace(id, '-', '')) = 32 AND id NOT GLOB '*[^0-9a-f-]*'),
+  title      TEXT    NOT NULL CHECK (length(title) BETWEEN 1 AND 64),
+  note       TEXT    NOT NULL DEFAULT '' CHECK (length(note) <= 500),
+  starts_on  TEXT    NOT NULL CHECK (starts_on GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]'),
+  ends_on    TEXT    NOT NULL CHECK (ends_on GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]'),
+  version    INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
+  deleted_at TEXT,
+  CHECK (starts_on <= ends_on)
+) STRICT)sql",
+      R"sql(
 CREATE TABLE expense (
   id           INTEGER NOT NULL PRIMARY KEY,
   request_id   TEXT    NOT NULL UNIQUE,
@@ -60,6 +78,7 @@ CREATE TABLE expense (
   rate_micro   INTEGER CHECK (rate_micro > 0),
   rate_date    TEXT    CHECK (rate_date GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]'),
   category_id  INTEGER NOT NULL REFERENCES category(id),
+  event_id     TEXT    REFERENCES life_event(id),
   merchant     TEXT    CHECK (merchant IS NULL OR length(merchant) BETWEEN 1 AND 64),
   note         TEXT    NOT NULL DEFAULT '' CHECK (length(note) <= 200),
   spent_on     TEXT    NOT NULL CHECK (spent_on GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]'),
@@ -77,6 +96,8 @@ CREATE TABLE expense (
       // Keep the list's tie-breaker before amount so the same index also serves the sums.
       "CREATE INDEX expense_spent_on ON expense(spent_on, id, amount) WHERE deleted_at IS NULL",
       "CREATE INDEX expense_created ON expense(created_at) WHERE deleted_at IS NULL",
+      "CREATE INDEX expense_event ON expense(event_id, amount) "
+      "WHERE event_id IS NOT NULL AND deleted_at IS NULL",
       "CREATE INDEX expense_merchant ON expense(category_id, merchant COLLATE NOCASE) "
       "WHERE merchant IS NOT NULL AND deleted_at IS NULL",
       R"sql(
@@ -119,7 +140,8 @@ CREATE TABLE audit_log (
                 'expense.create', 'expense.abandon', 'expense.update', 'expense.delete', 'expense.restore',
                 'category.create', 'category.update',
                 'adjustment.create', 'adjustment.update', 'adjustment.delete',
-                'bill.put', 'bill.delete')),
+                'bill.put', 'bill.delete',
+                'memory.put', 'event.put', 'event.delete', 'event.assign')),
   entity_id   TEXT    NOT NULL,
   before_json TEXT,
   after_json  TEXT,
@@ -157,8 +179,10 @@ INSERT INTO category (name, icon, sort_order) VALUES
       "FROM ledger LIMIT 0",
       "SELECT effective_month, amount, set_by, set_at FROM budget_change LIMIT 0",
       "SELECT id, request_id, name, icon, sort_order, version FROM category LIMIT 0",
+      "SELECT month, text, version FROM month_memory LIMIT 0",
+      "SELECT id, title, note, starts_on, ends_on, version, deleted_at FROM life_event LIMIT 0",
       "SELECT id, request_id, request_hash, amount, currency, original_amount, rate_micro, rate_date, category_id, "
-      "merchant, note, spent_on, version, created_by, created_at, updated_by, updated_at, deleted_at "
+      "event_id, merchant, note, spent_on, version, created_by, created_at, updated_by, updated_at, deleted_at "
       "FROM expense LIMIT 0",
       "SELECT id, request_id, amount, reason, made_on, version, created_by, created_at, updated_by, updated_at, "
       "deleted_at FROM adjustment LIMIT 0",

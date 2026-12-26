@@ -3,7 +3,7 @@
 import { describeAudit } from "./audit.js";
 import { $, element, makeWhat, redraw } from "./dom.js";
 import { todayInTokyo } from "./entry.js";
-import { nameOfAnyDay, page, read, SignedOut } from "./page.js";
+import { eventTitle, nameOfAnyDay, page, read, SignedOut } from "./page.js";
 import { showSignedOut } from "./sending.js";
 import { t, timeOf, weekdayOf } from "./text.js";
 import { back, showView } from "./views.js";
@@ -40,7 +40,8 @@ function show(status) {
   $("history-status").textContent = status || (known !== null && entries.length === 0 ? t.history.empty : "");
   $("history-older").hidden = failed === null && !known?.hasOlder;
   $("history-older").textContent = failed === null ? t.history.older : t.readAgain;
-  redraw("changes", [entries, page.categories, todayInTokyo()], () => makeRows(entries));
+  const titles = entries.map(({ before, after }) => [eventTitle(before?.eventId), eventTitle(after?.eventId)]);
+  redraw("changes", [entries, page.categories, titles, todayInTokyo()], () => makeRows(entries));
 }
 
 export function resetHistory() {

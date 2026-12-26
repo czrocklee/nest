@@ -34,10 +34,12 @@ import {
 import { weekdayOf } from "../../web/text.js";
 
 const kRequestId = "6f1d0c1e-7f0a-4c6e-9d55-0123456789ab";
+const kEventId = "62a92b01-aca3-452a-ac75-000000000001";
 const request = { requestId: kRequestId, amount: 1280, categoryId: 1, spentOn: "2027-01-31", merchant: "a" };
 const stored = {
   ...request,
   merchant: "A",
+  eventId: null,
   currency: "JPY",
   originalAmount: null,
   modified: false,
@@ -168,6 +170,17 @@ test("a frozen request holds the signed amount, the date and no empty merchant",
   assert.deepEqual([amount, currency], [-480, "CNY"]);
 });
 
+test("a waiting entry freezes its link, while bills and unlinked entries omit it", () => {
+  const context = { member: "a@example.test", epoch: "e", requestId: kRequestId };
+  const draft = { digits: "480", categoryId: 1, merchant: "", spentOn: "2027-01-31", eventId: kEventId };
+  const frozen = freezeRequest(draft, context);
+  const payment = freezeRequest({ ...draft, billId: 3 }, context);
+  draft.eventId = null;
+  assert.equal(JSON.parse(frozen.body).eventId, kEventId);
+  assert.ok(!("eventId" in JSON.parse(payment.body)));
+  assert.ok(!("eventId" in JSON.parse(freezeRequest(draft, context).body)));
+});
+
 test("only a matching JSON 200 or 201 confirms an entry", () => {
   const classify = (reply) => classifyReply(reply, kRequestId);
   assert.equal(classify(json(201, stored)), "confirmed");
@@ -231,10 +244,14 @@ test("an abandon settles a request only on its own answers", () => {
 test("an entry stored for another request is a conflict, an edited one is not", () => {
   const classify = (expense) => classifyAbandon(json(200, { status: "stored", expense }), request);
 
-  for (const change of [{ amount: 900 }, { categoryId: 2 }, { spentOn: "2027-01-30" }]) {
+  for (const change of [{ amount: 900 }, { categoryId: 2 }, { spentOn: "2027-01-30" }, { eventId: kEventId }]) {
     assert.equal(classify({ ...stored, ...change }), "conflict");
     assert.equal(classify({ ...stored, ...change, modified: true }), "confirmed");
   }
+
+  const linked = { ...request, eventId: kEventId };
+  assert.equal(classifyAbandon(json(200, { status: "stored", expense: stored }), linked), "conflict");
+  assert.equal(classifyAbandon(json(200, { status: "stored", expense: { ...stored, eventId: kEventId } }), linked), "confirmed");
 
   const inFen = (expense) => classifyAbandon(json(200, { status: "stored", expense }), { ...request, currency: "CNY" });
   assert.equal(classify({ ...stored, ...inYuan }), "conflict");

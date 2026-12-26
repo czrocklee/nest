@@ -20,7 +20,17 @@ import {
 } from "./entry.js";
 import { icon } from "./icons.js";
 import { clearNews } from "./messages.js";
-import { app, categoryOf, isInYuan, nameOfAnyDay, nameOfCategory, nameOfDay, page } from "./page.js";
+import {
+  activeEvent,
+  app,
+  categoryOf,
+  isInYuan,
+  nameOfAnyDay,
+  nameOfCategory,
+  nameOfDay,
+  page,
+  setActiveEvent,
+} from "./page.js";
 import { isSame } from "./pending.js";
 import { t } from "./text.js";
 
@@ -34,6 +44,8 @@ const emptyDraft = () => ({
   categoryId: null,
   chosenFrom: null, // {epoch, name}: the ledger with that category, and its name
   spentOn: null, // only an empty form follows today across midnight
+  event: null, // {id, epoch, inherited}: refunds and corrections keep their own link
+  skipsEvent: false,
   startedAt: null,
   sample: null,
   corrects: null, // the entry it stands for, which waits until this one is kept
@@ -177,6 +189,40 @@ function renderDate(spentOn, today) {
   });
 }
 
+// Erasing the amount can leave the form blank without ending the draft's skip.
+const followsActiveEvent = () => !draft.skipsEvent && isBlank(draft);
+
+// A started draft can lose its automatic link, never switch to a different event.
+function draftEvent() {
+  if (followsActiveEvent()) return activeEvent();
+  const { event, spentOn } = draft;
+  if (!event || event.epoch !== page.ledger?.epoch) return;
+  if (event.inherited) return page.memories.events.get(event.id);
+  const active = activeEvent(spentOn);
+  if (active?.id === event.id) return active;
+}
+
+let shownEventId;
+
+function renderEvent() {
+  const event = draftEvent();
+  if (shownEventId !== event?.id) holdForm();
+  shownEventId = event?.id;
+  const chip = $("active-event");
+  chip.hidden = !event;
+  if (event) chip.textContent = t.memory[isBlank(draft) ? "active" : "skip"](event.title);
+}
+
+// Show a changed date or link before taking a tap to record it.
+export function readyDraft() {
+  const eventId = draftEvent()?.id;
+  if ($("date").max !== todayInTokyo() || eventId !== shownEventId) {
+    renderDraft();
+    return;
+  }
+  return { ...draft, eventId };
+}
+
 // The button says what it records, or what is still missing.
 function renderSubmit(category, amount, spentOn, today) {
   const inYen = yenOf(amount, spentOn);
@@ -211,6 +257,7 @@ export function renderDraft() {
   renderChoices(category);
   renderAmount(amount);
   renderDate(spentOn, today);
+  renderEvent();
   renderSubmit(category, amount, spentOn, today);
 
   const inactive = page.ledger?.status !== "active";
@@ -352,7 +399,7 @@ export function dropDrafts() {
 }
 
 // Tapping the same reminder or refund again must not reset a partly entered amount.
-export function fillForm(mark, fields) {
+export function fillForm(mark, { eventId, ...fields }) {
   const sameKind = draft.mark === mark && draft.corrects === null;
   if (sameKind && draft.sourceId === fields.sourceId && draft.chosenFrom?.epoch === page.ledger?.epoch) {
     app.showForm();
@@ -363,11 +410,13 @@ export function fillForm(mark, fields) {
   }
 
   const { merchant, categoryId } = fields;
+  const chosenFrom = fields.chosenFrom ?? { epoch: page.ledger.epoch, name: nameOfCategory(categoryId) };
   draft = {
     ...emptyDraft(),
     spentOn: todayInTokyo(),
     typed: merchant, // it stays when the category is corrected
-    chosenFrom: { epoch: page.ledger?.epoch, name: nameOfCategory(categoryId) },
+    chosenFrom,
+    event: eventId ? { id: eventId, epoch: chosenFrom.epoch, inherited: true } : null,
     startedAt: clock(),
     mark,
     ...fields,
@@ -384,6 +433,7 @@ export function startRefund(expense) {
   clearNews();
   fillForm(t.form.refund, {
     sourceId: expense.id,
+    eventId: expense.eventId,
     digits: digitsOf(enteredAmount(expense), isYuan),
     isYuan,
     isRefund: true,
@@ -395,12 +445,17 @@ export function startRefund(expense) {
 // ---------------------------------------------------------------- taps and keys
 
 export function change(fields) {
+  const followEvent = followsActiveEvent();
   const edited = draft.edited || (draft.mark !== null &&
-    ["digits", "isYuan", "categoryId", "merchant", "spentOn", "separator"].some(
+    ["digits", "isYuan", "categoryId", "merchant", "spentOn", "separator", "event"].some(
       (key) => key in fields && fields[key] !== draft[key],
     ));
   draft = { ...draft, ...fields, edited };
   draft.spentOn = isBlank(draft) ? null : draft.spentOn ?? todayInTokyo();
+  if (followEvent && draft.spentOn) {
+    const active = activeEvent();
+    draft.event = active ? { id: active.id, epoch: page.ledger.epoch } : null;
+  }
   renderDraft();
 }
 
@@ -503,6 +558,12 @@ for (const key of ["1", "2", "3", "4", "5", "6", "7", "8", "9", "00", "0", "back
   $("keypad").append(button);
 }
 
+$("active-event").addEventListener("click", () => {
+  if (!shownEventId || draftEvent()?.id !== shownEventId) return renderDraft();
+  const stop = isBlank(draft);
+  if (stop) setActiveEvent(null);
+  change({ event: null, skipsEvent: !stop });
+});
 $("currency").addEventListener("click", () => {
   hold($("currency"));
   const isYuan = !draft.isYuan;

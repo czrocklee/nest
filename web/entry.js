@@ -135,6 +135,8 @@ export function freezeRequest(draft, { member, epoch, requestId }) {
 
   if (draft.billId !== undefined) {
     body.billId = draft.billId;
+  } else if (draft.eventId) {
+    body.eventId = draft.eventId;
   }
 
   const name = merchant.trim();
@@ -163,6 +165,7 @@ const isEntry = (expense, requestId) =>
   /^\d{4}-\d{2}-\d{2}$/.test(expense.spentOn) &&
   typeof expense.modified === "boolean" &&
   typeof expense.createdByName === "string" &&
+  isTextOrNull(expense.eventId) &&
   isTextOrNull(expense.merchant) &&
   isTextOrNull(expense.deletedAt);
 
@@ -240,6 +243,7 @@ function classifyStored(expense, request) {
   const isOther =
     expense.currency !== (request.currency ?? "JPY") ||
     enteredAmount(expense) !== request.amount ||
+    expense.eventId !== (request.eventId ?? null) ||
     ["categoryId", "spentOn"].some((field) => expense[field] !== request[field]);
   return !expense.modified && isOther ? "conflict" : "confirmed";
 }
@@ -287,6 +291,7 @@ export function parseFen(text) {
 export const isSameContent = (expense, content) =>
   enteredAmount(expense) === enteredAmount(content) &&
   ["currency", "categoryId", "spentOn", "note"].every((field) => expense[field] === content[field]) &&
+  (expense.eventId ?? null) === (content.eventId ?? null) &&
   (expense.merchant ?? "") === content.merchant;
 
 // A conflict or a later read can settle an unanswered change. Only the very

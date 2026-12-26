@@ -1,0 +1,213 @@
+import { $, askBefore, element } from "./dom.js";
+import { todayInTokyo, yen } from "./entry.js";
+import { toast } from "./messages.js";
+import { app, call, nameOrId, page, read } from "./page.js";
+import { outcomeOf } from "./settings.js";
+import { guardEdits } from "./sheets.js";
+import { longMonth, shortDay, t } from "./text.js";
+
+// The version and epoch belong to the form, never to the latest refresh.
+let edit = null;
+const context = () => ({ member: page.me.email, epoch: page.ledger.epoch });
+const current = (form) => !page.isStuck && form.epoch === page.ledger?.epoch;
+
+const versionConflict = ({ status, body }) => status === 409 && body?.error?.code === "version_conflict";
+
+function failure(reply, remove = false) {
+  if (versionConflict(reply)) return t.memory.conflict;
+  const outcome = outcomeOf(reply);
+  if (outcome === "signin") return t.memory.expired;
+  if (outcome === "restored") return t.memory.restored;
+  if (outcome === "member") return t.memory.member;
+  if (outcome === "unwritten") return t.editor.refusals.unwritten;
+  if (outcome !== "rejected") return t.memory.unknown;
+  const { code } = reply.body.error;
+  if (code === "invalid_input") return remove ? t.memory.linked : t.memory.invalid;
+  return t.rejections[code];
+}
+
+function report(text) {
+  const item = toast(text, true, [], () => item.remove());
+}
+
+function fields() {
+  const note = $("memory-text").value.trim();
+  if (edit.month) return { text: note };
+  return {
+    title: $("event-name").value.trim(), note,
+    startsOn: $("event-start").value, endsOn: $("event-end").value,
+  };
+}
+
+const changed = () => edit && JSON.stringify(fields()) !== edit.original;
+const closeEdit = () => {
+  edit = null;
+  $("memory-edit").close();
+};
+guardEdits("memory-edit", changed, closeEdit);
+
+function validate() {
+  const { title, startsOn, endsOn } = fields();
+  $("memory-save").disabled = !changed() || (!edit.month && (!title || !startsOn || !endsOn || endsOn < startsOn));
+  $("event-end").min = startsOn ?? "";
+}
+
+function busy(sending) {
+  $("memory-edit-close").disabled = $("remove-event").disabled = $("memory-text").disabled = sending;
+  $("memory-fields").disabled = sending || !!edit.month;
+  if (sending) $("memory-save").disabled = true;
+  else validate();
+}
+
+function open(item) {
+  if (page.isStuck || page.ledger?.status !== "active") return;
+  const { id, month, version } = item;
+  edit = { ...context(), id, month, version };
+  $("memory-edit-title").textContent = month ? t.memory.forMonth(longMonth(month)) : version ? t.memory.edit : t.memory.create;
+  $("memory-fields").hidden = !!month;
+  $("remove-event").hidden = !!month || !version;
+  $("event-name").value = item.title ?? "";
+  $("event-start").min = `${page.ledger.startMonth}-01`;
+  $("event-start").value = item.startsOn ?? "";
+  $("event-end").value = item.endsOn ?? "";
+  $("memory-text").value = item.text ?? item.note ?? "";
+  $("memory-status").textContent = "";
+  edit.original = JSON.stringify(fields());
+  busy(false);
+  $("memory-edit").showModal();
+}
+
+export const editMonth = (month) => open(page.memories.notes.find((note) => note.month === month) ?? { month, version: 0 });
+export const editEvent = (event) => open(event ?? {
+  id: crypto.randomUUID(), startsOn: todayInTokyo(), endsOn: todayInTokyo(), version: 0,
+});
+
+async function save(remove = false) {
+  const form = edit;
+  if (!current(form)) {
+    $("memory-status").textContent = page.isStuck ? t.storage.stuck : t.memory.restored;
+    return;
+  }
+  const { id, month, version } = form;
+  const path = month ? `/api/memories/${month}` : `/api/events/${id}`;
+  const values = fields();
+  busy(true);
+  const reply = remove
+    ? await call(`${path}?version=${version}`, form, { method: "DELETE" })
+    : await call(path, form, { method: "PUT", body: JSON.stringify({ ...values, version }) });
+  // A retry after a lost reply can find the intended change already in the ledger.
+  const conflict = versionConflict(reply) && reply.body.epoch === form.epoch;
+  const stored = conflict ? reply.body.current : reply.body;
+  const same = month ? stored?.month === month : stored?.id === id;
+  const matches = same && stored.version === version + 1 &&
+    (remove ? !conflict : Object.entries(values).every(([key, value]) => stored[key] === value));
+  if (current(form) && (reply.status === 200 || conflict) && matches) {
+    if (edit === form) closeEdit();
+    app.refresh();
+    return;
+  }
+  let text = current(form) ? failure(reply, remove) : t.memory.restored;
+  if (conflict && same) {
+    const other = month ? stored.text : [stored.title, stored.startsOn, stored.endsOn, stored.note].join(" ");
+    text = t.about(text, other || t.memory.none);
+  }
+  if (edit !== form) report(text);
+  else {
+    $("memory-status").textContent = text;
+    busy(false);
+  }
+  app.refresh();
+}
+
+$("memory-form").addEventListener("input", validate);
+$("memory-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (!$("memory-save").disabled) save();
+});
+$("remove-event").addEventListener("click", () => {
+  const form = edit;
+  askBefore(t.memory.remove, t.remove, () => { if (form === edit) save(true); });
+});
+
+let batch = null;
+const closeBatch = () => {
+  batch = null;
+  $("assign").close();
+};
+guardEdits("assign", () => batch?.selected.size > 0, closeBatch);
+
+export function assignEntries(event) {
+  const months = page.memories.months.filter(({ month }) => month >= event.startsOn.slice(0, 7) && month <= event.endsOn.slice(0, 7));
+  batch = { ...context(), event, selected: new Map(), read: 0 };
+  $("assign-title").textContent = t.memory.attachTo(event.title);
+  $("assign-month").replaceChildren(...months.map(({ month }) => new Option(longMonth(month), month)));
+  $("assign-fields").disabled = $("assign-close").disabled = false;
+  $("assign").showModal();
+  chooseMonth();
+}
+
+function countSelected() {
+  const count = batch.selected.size;
+  $("assign-month").disabled = count > 0;
+  $("assign-submit").disabled = !count || count > 200;
+  $("assign-submit").textContent = count ? t.memory.attachCount(count) : t.memory.attach;
+  $("assign-status").textContent = count > 200 ? t.memory.limit : "";
+}
+
+async function chooseMonth() {
+  const form = batch;
+  const { startsOn, endsOn } = form.event;
+  const month = $("assign-month").value;
+  const list = $("assign-choices");
+  list.replaceChildren();
+  countSelected();
+  if (!month) {
+    $("assign-status").textContent = t.memory.noChoices;
+    return;
+  }
+  const ticket = ++form.read;
+  $("assign-status").textContent = t.loading;
+  try {
+    const { expenses } = await read(`/api/expenses?month=${month}`);
+    if (batch !== form || ticket !== form.read || !current(form)) return;
+    for (const { id, version, spentOn, eventId, merchant, categoryId, amount } of expenses) {
+      if (eventId || spentOn < startsOn || spentOn > endsOn) continue;
+      const label = element("label");
+      const box = element("input");
+      box.type = "checkbox";
+      box.addEventListener("change", () => {
+        if (box.checked) form.selected.set(id, { id, version });
+        else form.selected.delete(id);
+        countSelected();
+      });
+      label.append(box, element("span", "", `${shortDay(spentOn)} · ${merchant ?? nameOrId(categoryId)}`), element("b", "", yen(amount)));
+      list.append(label);
+    }
+    $("assign-status").textContent = list.childElementCount ? "" : t.memory.noChoices;
+  } catch {
+    if (batch === form && ticket === form.read) $("assign-status").textContent = t.session.unread;
+  }
+}
+
+$("assign-month").addEventListener("change", chooseMonth);
+$("assign-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = batch;
+  if (!form || $("assign-submit").disabled) return;
+  if (!current(form)) {
+    $("assign-status").textContent = page.isStuck ? t.storage.stuck : t.memory.restored;
+    return;
+  }
+  $("assign-submit").disabled = $("assign-fields").disabled = $("assign-close").disabled = true;
+  const body = JSON.stringify({ eventId: form.event.id, expenses: [...form.selected.values()] });
+  const reply = await call("/api/event-assignments", form, { method: "POST", body });
+  if (batch === form) {
+    if (reply.status === 200 && reply.body?.count === form.selected.size && current(form)) closeBatch();
+    else {
+      $("assign-fields").disabled = $("assign-close").disabled = false;
+      countSelected();
+      $("assign-status").textContent = current(form) ? failure(reply) : t.memory.restored;
+    }
+  } else if (!reply.body || reply.status !== 200) report(failure(reply));
+  app.refresh();
+});

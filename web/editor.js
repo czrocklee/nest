@@ -221,6 +221,7 @@ export function createEditor({
     amount: (session.filled.amount < 0 ? -1 : 1) * amount,
     currency: session.filled.currency,
     categoryId: Number($("editor-category").value),
+    eventId: $("editor-event").value || undefined,
     merchant: $("editor-merchant").value.trim(),
     note: $("editor-note").value.trim(),
     spentOn: $("editor-date").value,
@@ -285,6 +286,18 @@ export function createEditor({
   }
 
   const isKnownCategory = (categoryId) => page.categories.some(({ id }) => id === categoryId);
+  const isKnownEvent = (eventId) => !eventId || page.memories.events.has(eventId);
+  const needsNames = ({ categoryId, eventId }) => !isKnownCategory(categoryId) || !isKnownEvent(eventId);
+
+  function fillEvents(eventId) {
+    const { events } = page.memories;
+    $("editor-event-field").hidden = !events.size && !eventId;
+    $("editor-event").replaceChildren(
+      new Option(t.memory.none, "", false, !eventId),
+      ...(isKnownEvent(eventId) ? [] : [new Option(eventId, eventId, false, true)]),
+      ...Array.from(events.values(), ({ id, title, startsOn }) => new Option(`${title} · ${startsOn}`, id, false, id === eventId)),
+    );
+  }
 
   function fill() {
     const { expense } = session;
@@ -298,6 +311,7 @@ export function createEditor({
     $("editor-date").min = `${page.ledger?.startMonth ?? expense.spentOn.slice(0, 7)}-01`;
     $("editor-date").max = todayInTokyo();
     $("editor-date").value = expense.spentOn;
+    fillEvents(expense.eventId);
     const { categoryId } = expense;
     // One the page has not read yet must not turn into another.
     $("editor-category").replaceChildren(
@@ -316,8 +330,8 @@ export function createEditor({
     if (left !== null) {
       report(left.record);
 
-      // The immediate reread after a conflict may not have found the category.
-      if (left.isStale || !isKnownCategory(left.expense.categoryId)) {
+      // The immediate reread after a conflict may not have found the new names.
+      if (left.isStale || needsNames(left.expense)) {
         onStale();
       }
     }
@@ -491,11 +505,11 @@ export function createEditor({
       onDone({ kind, expense: record.latest, context, order: change.order });
     } else if (session !== mine) {
       onStale();
-    } else if (!isKnownCategory(mine.expense.categoryId)) {
-      // Name the new category even if the entry also moved to another month
-      // and will not be in the list the page reads again.
+    } else if (needsNames(mine.expense)) {
+      // The entry may also have moved out of the month the page reads again.
       await onStale();
       if (session === mine) {
+        if (record.context.epoch === page.ledger?.epoch) fillEvents($("editor-event").value);
         render();
       }
     } else {

@@ -37,6 +37,7 @@ namespace nest
     std::string note{};
     std::chrono::year_month_day spentOn{};
     std::optional<std::int64_t> optBillId{}; // only for a one-tap payment
+    std::optional<std::string> optEventId{};
   };
 
   // The content that replaces an entry's, checked for format like a draft, and
@@ -50,6 +51,7 @@ namespace nest
     std::optional<std::string> optMerchant{};
     std::string note{};
     std::chrono::year_month_day spentOn{};
+    std::optional<std::string> optEventId{};
   };
 
   // The sum in fen that an amount in yen stands for, and the rate between them.
@@ -73,7 +75,22 @@ namespace nest
     std::string createdBy{};
     std::string createdAt{};
     std::optional<std::string> optDeletedAt{};
+    std::optional<std::string> optEventId{};
   };
+
+  struct ExpenseVersion final
+  {
+    std::int64_t id = 0;
+    std::int64_t version = 0;
+  };
+
+  struct EventAssignment final
+  {
+    std::string eventId{};
+    std::vector<ExpenseVersion> expenses{};
+  };
+
+  inline constexpr std::size_t kMaxEventAssignmentSize = 200;
 
   struct ExpenseCreation final
   {
@@ -125,6 +142,9 @@ namespace nest
                            std::optional<ExchangeRate> const& optRate);
     Result<Expense> setDeleted(std::int64_t id, std::int64_t version, bool isDeleted, Writer const& writer);
 
+    // All or none: each entry must be live, unassigned and at the given version.
+    Result<std::int64_t> assignEvent(EventAssignment const& assignment, Writer const& writer);
+
     // The entry in whatever state it is, for the reply to a VersionConflict.
     Result<std::optional<Expense>> find(std::int64_t id) const;
 
@@ -140,6 +160,9 @@ namespace nest
     Result<std::vector<Expense>> list(std::chrono::year_month month,
                                       std::chrono::year_month currentMonth,
                                       bool includeDeleted = false) const;
+
+    // All live entries of the event, even outside its dates, newest first.
+    Result<std::vector<Expense>> listEvent(std::string const& eventId, std::chrono::year_month currentMonth) const;
 
     // The entries of every month that have each of the words somewhere in their
     // merchant, their note or the name of their category, without deleted ones.

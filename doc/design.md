@@ -152,6 +152,24 @@ CREATE TABLE category (
   version     INTEGER NOT NULL DEFAULT 1
 ) STRICT;
 
+CREATE TABLE month_memory (
+  month   TEXT    NOT NULL PRIMARY KEY CHECK (month GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]'),
+  text    TEXT    NOT NULL CHECK (length(text) <= 500),
+  version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0)
+) STRICT;
+
+CREATE TABLE life_event (
+  id         TEXT    NOT NULL PRIMARY KEY CHECK (id GLOB '????????-????-????-????-????????????'
+                     AND length(replace(id, '-', '')) = 32 AND id NOT GLOB '*[^0-9a-f-]*'),
+  title      TEXT    NOT NULL CHECK (length(title) BETWEEN 1 AND 64),
+  note       TEXT    NOT NULL DEFAULT '' CHECK (length(note) <= 500),
+  starts_on  TEXT    NOT NULL CHECK (starts_on GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]'),
+  ends_on    TEXT    NOT NULL CHECK (ends_on GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]'),
+  version    INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
+  deleted_at TEXT,
+  CHECK (starts_on <= ends_on)
+) STRICT;
+
 CREATE TABLE expense (
   id           INTEGER NOT NULL PRIMARY KEY,
   request_id   TEXT    NOT NULL UNIQUE,       -- client UUID, idempotency key
@@ -162,6 +180,7 @@ CREATE TABLE expense (
   rate_micro   INTEGER CHECK (rate_micro > 0),                       -- yen per unit × 1,000,000
   rate_date    TEXT    CHECK (rate_date GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]'),  -- ECB date of that rate
   category_id  INTEGER NOT NULL REFERENCES category(id),
+  event_id     TEXT    REFERENCES life_event(id),
   merchant     TEXT    CHECK (merchant IS NULL OR length(merchant) BETWEEN 1 AND 64),  -- no merchant = NULL, never ''
   note         TEXT    NOT NULL DEFAULT '' CHECK (length(note) <= 200),
   spent_on     TEXT    NOT NULL CHECK (spent_on GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]'),
@@ -178,6 +197,8 @@ CREATE TABLE expense (
 ) STRICT;
 CREATE INDEX expense_spent_on ON expense(spent_on, id, amount) WHERE deleted_at IS NULL;
 CREATE INDEX expense_created ON expense(created_at) WHERE deleted_at IS NULL;
+CREATE INDEX expense_event ON expense(event_id, amount)
+  WHERE event_id IS NOT NULL AND deleted_at IS NULL;
 CREATE INDEX expense_merchant ON expense(category_id, merchant COLLATE NOCASE)
   WHERE merchant IS NOT NULL AND deleted_at IS NULL;
 
@@ -220,7 +241,8 @@ CREATE TABLE audit_log (                      -- one row per business command
                 'expense.create', 'expense.abandon', 'expense.update', 'expense.delete', 'expense.restore',
                 'category.create', 'category.update',
                 'adjustment.create', 'adjustment.update', 'adjustment.delete',
-                'bill.put', 'bill.delete')),
+                'bill.put', 'bill.delete',
+                'memory.put', 'event.put', 'event.delete', 'event.assign')),
   entity_id   TEXT    NOT NULL,
   before_json TEXT,
   after_json  TEXT,
@@ -240,13 +262,13 @@ PRAGMA user_version = 1;                       -- last statement in the same tra
 1. Authenticate (JWT + whitelist), then check the **member** and the origin (§6 item 4). `X-Nest-Member` must name the authenticated member, otherwise 409 `member_mismatch` with nothing read or written (see *Acting member* below).
 2. Parse and run **format-only validation** (types, ranges, calendar, a well-formed `X-Nest-Epoch`).
 3. **Epoch**: with no ledger, 409 `ledger_not_initialized`; otherwise `X-Nest-Epoch` must equal `ledger.epoch`, or 409 `ledger_restored`. This comes before any replay answer, so a page from before a restore never gets a request confirmed by the restored database and always goes through human review (§10.1).
-4. Compare `request_hash`, the SHA-256 of **canonical form v1**: the fields `nest.expense.v1`, actor, currency, amount as entered, categoryId, merchant (empty when there is none), note and spentOn, in this order, each written as `<byte length>:<UTF-8 bytes>,`. A one-tap payment appends its `billId` in the same format (§7.8); an ordinary entry appends nothing. The hash is stored, so this format never changes once real entries exist; a new one gets a new first field. It depends on the request alone and is computed before the transaction, so the lock is held for less time.
+4. Compare `request_hash`, the SHA-256 of **canonical form v1**: the fields `nest.expense.v1`, actor, currency, amount as entered, categoryId, merchant (empty when there is none), note and spentOn, in this order, each written as `<byte length>:<UTF-8 bytes>,`. Append `billId` if present (§7.8), then, only for an event link, the literal `eventId` and its UUID. Each appended field uses the same format. An entry without either appends nothing. The hash is stored, so this format never changes once real entries exist; a new one gets a new first field. It depends on the request alone and is computed before the transaction, so the lock is held for less time.
 5. Look up `request_id`:
    - abandoned (see *Abandoning a waiting entry* below) → nothing written: 409 `request_abandoned` when this actor abandoned it, 409 `request_id_conflict` when another did.
    - exists with the same hash → **replay**: 200 with the original entry's **current state** (`id`, `version`, `spentOn`, `deletedAt`, `modified: version>1`). The replay itself writes **zero rows, zero audit, zero side effects**: it does not undelete or revert edits, and it does not re-check creation-only conditions such as a date still in range.
    - exists with a different hash (including a different actor) → 409 `request_id_conflict`.
    - absent → step 6.
-6. Check the creation conditions (ledger initialized and started, `spent_on` within P5, category exists, any `billId` still due for that month) and convert a CNY amount (§7.6); a failure is answered without writing anything. Otherwise insert the expense, write the audit record → 201.
+6. Check the creation conditions (ledger initialized and started, `spent_on` within P5, category exists, any `eventId` names a live event, any `billId` still due for that month) and convert a CNY amount (§7.6); a failure is answered without writing anything. Otherwise insert the expense, write the audit record → 201.
 
 Steps 3 to 6 are one transaction. The rate of a CNY entry is looked up **before** it, since that may ask another server: so a rate that cannot be had stops nothing before step 6, where it is 503 `unavailable`. No rate is looked up for a `requestId` already stored or abandoned.
 
@@ -325,6 +347,12 @@ A bill is an expense that comes every month: a course, electricity. It is known 
 - A bill can be left out for one month (`skipped_month`).
 - Reminder changes carry the member and epoch but neither a `requestId` nor a version. PUT adds or replaces by category and merchant. Repeating an identical PUT without an intervening change, or deleting an absent reminder, writes nothing, not even an audit record. With intervening changes the last write wins, including a retry after a lost answer. The page rereads the list after a write rather than publishing a possibly out-of-order reply. Only another change to the same reminder can supersede an unanswered change.
 
+### 7.9 Family memories
+
+Each ledger month through the current one has at most one shared note. An event has a client-generated UUID, a title and an optional story (send an empty string for none). Its inclusive date range starts no earlier than the ledger and can extend into the future. Both notes and stories accept line breaks. The caller sends version 0 to create and the last read version to change or delete. A mismatch returns 409 `version_conflict` with the checked `epoch` and `current`: just the note or event being edited, or null if absent or deleted. A matching write with unchanged content does nothing. Clearing a note keeps its row and increments its version. Deleting an event closes the UUID permanently. Even a soft-deleted expense prevents deletion of its event, since restoring the expense must restore its link.
+
+An expense may name one event independently of its category. Dates guide automatic linking, not manual edits: an advance booking or a later refund can belong to the trip. Moving the event dates does not change links. Omitting `eventId` on an expense replacement removes the link. A batch links 1–200 distinct, live, unlinked expenses to an event. If any expense is missing, already linked, deleted or at another version, the whole batch fails with 409 `version_conflict`. Success updates each expense's version, actor and time, and writes one `event.assign` audit row with the event ID and the resulting expense IDs and versions. Neither links nor memories enter the balance calculation.
+
 ## 8. Budget and carry-over semantics
 
 ### 8.1 Product rules (confirmed)
@@ -398,11 +426,16 @@ JSON; identity comes from the JWT; write requests use `Content-Type: application
 | GET | `/api/trend` | `{status: "active", months[{month, base, spent}]}`: the latest twelve months of the ledger, or all there are, the oldest first. Not started: see P1 |
 | GET | `/api/search?q=` | `{count, amount, expenses[]}`: the entries of every month that have each of the words of `q` in their merchant, their note or the name of their category, without deleted ones; `count` and `amount` are of all of them, `expenses` the newest 100. `q` is percent-encoded UTF-8, at most 256 bytes, its words apart by spaces; only A to Z match in either case |
 | GET | `/api/expenses?month=&includeDeleted=` | `{month, expenses[]}`, newest first; each entry carries `createdBy` and `createdByName` (the whitelist name). `amount` is always in yen; beside it stand `currency`, as entered, and for CNY `originalAmount` (fen), `rateMicro` and `rateDate`, otherwise null. `month` defaults to the current Tokyo month, here and in the summary; `includeDeleted=true` includes soft-deleted ones |
-| POST | `/api/expenses` | `{requestId, amount, currency?, categoryId, merchant?, note?, spentOn, billId?}` (`currency` defaults to `"JPY"`; for `"CNY"`, `amount` is in fen) → 201 created / 200 replay / 409 `request_id_conflict` \| `request_abandoned` \| `bill_not_due` \| `ledger_restored` / 503 `unavailable` (no rate) |
+| POST | `/api/expenses` | `{requestId, amount, currency?, categoryId, merchant?, note?, spentOn, billId?, eventId?}` (`currency` defaults to `"JPY"`; for `"CNY"`, `amount` is in fen) → 201 created / 200 replay / 409 `request_id_conflict` \| `request_abandoned` \| `bill_not_due` \| `ledger_restored` / 503 `unavailable` (no rate) |
 | POST | `/api/expenses/by-request/{requestId}/abandon` | Give up a waiting entry (§7.3): 200 `{status: "stored", expense}` / 200 `{status: "abandoned"}` / 409 `ledger_restored` \| `request_id_conflict` |
-| PUT | `/api/expenses/{id}` | `{version, amount, currency?, categoryId, merchant?, note?, spentOn}` (full replacement; `currency` defaults to `"JPY"`, see §7.6) → 200 / 409 `version_conflict` / 503 `unavailable` (no rate) |
+| PUT | `/api/expenses/{id}` | `{version, amount, currency?, categoryId, merchant?, note?, spentOn, eventId?}` (full replacement; `currency` defaults to `"JPY"`, see §7.6) → 200 / 409 `version_conflict` / 503 `unavailable` (no rate) |
 | DELETE | `/api/expenses/{id}?version=` | Soft delete → 200 / 409 |
 | POST | `/api/expenses/{id}/restore` | `{version}` → 200 / 409 |
+| GET | `/api/memories` | `{epoch, notes[], events[], months[{month,count,amount}], totals[{eventId,count,amount}], anniversary}`. One total per month and per event with live entries, in yen with refunds deducted. The event detail groups its own entries by category. `anniversary` is null or `{spentOn,merchant,note,eventId,amount}`. |
+| PUT | `/api/memories/{month}` | `{text,version}` → 200 with the saved note including its month (§7.9) |
+| PUT / DELETE | `/api/events/{uuid}` | `{title,note,startsOn,endsOn,version}` / `?version=` → 200 with the event and its new version; deletion with linked entries → 400 |
+| GET | `/api/events/{uuid}/expenses` | `{expenses[]}`: all live entries linked to this event, newest first |
+| POST | `/api/event-assignments` | `{eventId,expenses[{id,version}]}` → 200 `{count}`; all or none (§7.9) |
 | GET | `/api/exchange-rate?date=` | `{rateMicro, rateDate}`: what an entry in yuan of that date would be converted at / 503 `unavailable` |
 | GET | `/api/categories` | `{categories[{id, requestId, name, icon, version}], byUse[id], lately[id]}`: all in their own order; their IDs, the most used first; those with two entries or more recorded in the last 24 hours (§10.2) |
 | POST / PUT | `/api/categories[/{id}]` | `{requestId, name, icon}` → 201, also for the same request again; `{version, name, icon}` → 200. Both answer with every category, as do 409 `request_id_conflict` \| `version_conflict` \| `category_name_taken` |
@@ -501,6 +534,8 @@ An uninitialized database has no epoch and is not evidence of a replacement. If 
   - **The entries behind a row**: a category that is open offers all of its entries, and each merchant in it its own; a tap lists only these and goes there. A second tap, and not opening the category, does this, so that nobody wonders later where the other entries are. Above the list stand what it is about, what that comes to and a way back to all entries. It is whole again in another month, in another ledger and beside the form.
   - **Search**: takes the place of the overview and the list, and finds entries of every month as one types (`/api/search`). What was found opens like any entry, and is searched again after a change. Dates of another year have it.
 - **Category panel**: always twelve places, so that more categories do not push the record button down. The first eleven hold the most used and the last one ("⋯") leads to the rest and back; a selected category of the rest shows in that last place. After the rest comes "Manage categories"; beyond 21 categories the rest scrolls. The order counts the expenses recorded in the three months before the current one, by the time of recording and as they were recorded, which the audit log keeps: neither this month's entries, nor back-dated ones, nor changes of old ones move a button, since buttons that move after every entry would be tapped wrongly. One exception: a category of the rest that got two entries within the last 24 hours, as on a journey, has the eleventh place meanwhile. The order never changes during an entry or while the rest is open, and when it does the panel takes no taps for 400 ms. A name that does not fit is cut off; the record button shows it in full. For 400 ms after the panel changed between the most used and the rest it takes no taps.
+- **Memories** (§7.9): Month offers a shared note, marked by a dot in the trend, and a recap. The recap counts live entries, nets refunds, and uses purchases only for the most frequent merchant and largest amount. Only finished months with a predecessor compare net spending. Search also matches all words in a monthly note or an event's title and story. Year in review links each month back to the ledger. On this day in Log shows one earlier entry with a note or event on the same Tokyo month and day: most recent year, then linked entries first, then highest ID. The year view has the switch for this device.
+- **Life events**: the menu lists events and their whole-event totals. Each opens its entries across months and offers linking by month within the event dates. A member may turn on automatic linking on this device during an event. A new draft remembers the choice; it never switches to a different event. Both today and the spending date must be within the event. Tap the banner on a draft to skip the link or on the empty form to stop linking. Bills do not pick up this choice. Refunds and corrections start with the original link within the same ledger. An entry queued offline freezes its event in the request; the notes, event details and batch links themselves are saved online.
 - **Bills of the month** (§7.8): the count on Record, Log and the current Month opens the bills that are neither recorded nor left out, nor on their way to be recorded. Each has a button that records it or, without an amount, fills the form. If a confirmed expense or a pending yen entry this month has the same category and fixed amount but no merchant, ask before recording another. That expense alone does not settle the bill. The dialog of an expense with a merchant offers "Every month", which turns the reminder on, changes it or turns it off; a tap on a bill opens the same. Leaving a bill out offers "Undo", and the dialog says so until the month is over. The bills take no taps for 400 ms after they or what stands above them changed, since one tap records. A bill needs a merchant, since a category alone would be settled by any entry in it, and is in yen.
 - **The same amount twice**: when one member records the amount that the other recorded within the previous 30 minutes for the same spending month, the second recorder can compare both entries. Within one second the higher entry ID comes second. Both already count. Keep both or delete only the new one. Closing the comparison or starting another entry leaves that pair for later in the same page; a refreshed list that no longer bears it out removes it.
 - **Entries**: one month at a time under what was spent in it (refunds taken off), grouped by day; tapping an entry opens a dialog with its amount, date, category, merchant and note, to save or delete it. A row begins with the icon and the merchant, or the category when there is none, followed by the category and the recorder in small print, any note, and the amount. A refund is green. For a pair under review, the row opens the comparison. After a delete a message offers "Undo" (calls restore, under the epoch of the deletion); a "show deleted" switch lists deleted entries, whose dialog only restores. An expense also offers "Refund", which closes the dialog and fills the entry form with a refund of it, dated today. Either member may change any entry; it keeps its recorder.

@@ -116,7 +116,7 @@ dialog button[id$="-close"]::before {
   color: var(--muted);
   font-size: 0.875rem;
 }
-:is(dialog, #setup) :is(input:not([type="radio"]), select) {
+:is(dialog, #setup) :is(input:not([type="radio"], [type="checkbox"]), select) {
   min-width: 0;
   width: 100%;
   min-height: 46px;

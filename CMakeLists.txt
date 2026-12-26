@@ -40,6 +40,7 @@ add_library(nest_core STATIC
   lib/Error.cpp
   lib/ExpenseStore.cpp
   lib/LedgerStore.cpp
+  lib/MemoryStore.cpp
   lib/Migration.cpp
   lib/Sha256.cpp
   lib/SqliteError.cpp
@@ -103,6 +104,7 @@ if(NEST_BUILD_TESTS)
     test/ExpenseStoreTest.cpp
     test/LedgerStoreTest.cpp
     test/MembersTest.cpp
+    test/MemoryStoreTest.cpp
     test/MigrationTest.cpp
     test/ServerOptionsTest.cpp
   )

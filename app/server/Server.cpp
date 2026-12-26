@@ -18,6 +18,7 @@
 #include <nest/ExpenseStore.h>
 #include <nest/LedgerStore.h>
 #include <nest/Members.h>
+#include <nest/MemoryStore.h>
 #include <nest/Uuid.h>
 
 #include <crow.h>
@@ -74,6 +75,7 @@ namespace nest::server
       std::optional<std::string> merchant{};
       std::string note{};
       std::string spentOn{};
+      std::optional<std::string> eventId{};
       std::int64_t version = 0;
       bool modified = false;
       std::string createdBy{};
@@ -437,6 +439,7 @@ namespace nest::server
         .merchant = expense.optMerchant,
         .note = expense.note,
         .spentOn = expense.spentOn,
+        .eventId = expense.optEventId,
         .version = expense.version,
         .modified = expense.version > 1,
         .createdBy = expense.createdBy,
@@ -792,6 +795,86 @@ namespace nest::server
         200,
         glz::obj{
           "count", res->count, "amount", res->amount, "expenses", expenseReplies(res->expenses, context.members)});
+    }
+
+    crow::response listMemories(MemberRequest const& request)
+    {
+      auto const res = request.context.database.exclusive(
+        [&](SQLite::Database& connection)
+        { return MemoryStore{connection}.list(request.context.calendar.localDate(now())); });
+      return res ? jsonResponse(200, *res) : errorResponse(res.error());
+    }
+
+    template<typename Content, typename Operation, typename Find>
+    crow::response writeMemory(WriteRequest const& request,
+                               Result<Content> const& content,
+                               Operation const& operation,
+                               Find const& find)
+    {
+      return answerWrite<MemoryStore>(
+        request,
+        content,
+        operation,
+        [](auto const& stored) { return jsonResponse(200, stored); },
+        [&](MemoryStore const& store)
+        {
+          // The write checked the epoch before the version, and we still hold the connection.
+          return find(store).transform([&](auto current)
+                                       { return glz::obj{"epoch", request.epoch, "current", std::move(current)}; });
+        });
+    }
+
+    crow::response putMemory(WriteRequest const& request, std::string const& month)
+    {
+      return writeMemory(request,
+                         parseMonthMemory(month, request.http.body),
+                         &MemoryStore::putMonth,
+                         [&](MemoryStore const& store) { return store.findMonth(month); });
+    }
+
+    crow::response changeEvent(WriteRequest const& request, std::string const& id)
+    {
+      auto const find = [&](MemoryStore const& store) { return store.findEvent(id); };
+      if (request.http.method == crow::HTTPMethod::Put)
+      {
+        return writeMemory(request, parseLifeEvent(id, request.http.body), &MemoryStore::putEvent, find);
+      }
+      auto const version = requestedInteger(request.http, "version");
+      if (!isCanonicalUuid(id) || !version || *version <= 0)
+      {
+        return errorResponse(Error{.code = Error::Code::InvalidInput, .message = "expected an event UUID and version"});
+      }
+      return writeMemory(
+        request,
+        version,
+        [&](MemoryStore& store, std::int64_t const expected, Writer const& writer)
+        { return store.removeEvent(id, expected, writer); },
+        find);
+    }
+
+    crow::response listEventExpenses(MemberRequest const& request, std::string const& id)
+    {
+      if (!isCanonicalUuid(id))
+      {
+        return errorResponse(Error{.code = Error::Code::InvalidInput, .message = "expected an event UUID"});
+      }
+      auto const res = request.context.database.exclusive(
+        [&](SQLite::Database& connection)
+        { return ExpenseStore{connection}.listEvent(id, request.context.calendar.localMonth(now())); });
+      return res ? jsonResponse(200, glz::obj{"expenses", expenseReplies(*res, request.context.members)})
+                 : errorResponse(res.error());
+    }
+
+    crow::response assignEvent(WriteRequest const& request)
+    {
+      return withWriter<ExpenseStore>(request,
+                                      parseEventAssignment(request.http.body),
+                                      [](ExpenseStore& store, EventAssignment const& batch, Writer const& writer)
+                                      {
+                                        auto const res = store.assignEvent(batch, writer);
+                                        return res ? jsonResponse(200, glz::obj{"count", *res})
+                                                   : errorResponse(res.error());
+                                      });
     }
 
     crow::response listAudit(MemberRequest const& request)
@@ -1449,6 +1532,13 @@ namespace nest::server
     CROW_ROUTE(app, "/api/trend")(forMembers(context, showTrend));
     CROW_ROUTE(app, "/api/search")(forMembers(context, searchExpenses));
     CROW_ROUTE(app, "/api/exchange-rate")(forMembers(context, readRate));
+
+    CROW_ROUTE(app, "/api/memories")(forMembers(context, listMemories));
+    CROW_ROUTE(app, "/api/memories/<string>").methods(crow::HTTPMethod::Put)(forWriters(context, putMemory));
+    CROW_ROUTE(app, "/api/events/<string>")
+      .methods(crow::HTTPMethod::Put, crow::HTTPMethod::Delete)(forWriters(context, changeEvent));
+    CROW_ROUTE(app, "/api/events/<string>/expenses")(forMembers(context, listEventExpenses));
+    CROW_ROUTE(app, "/api/event-assignments").methods(crow::HTTPMethod::Post)(forWriters(context, assignEvent));
 
     CROW_ROUTE(app, "/api/categories")(forMembers(context, listCategories));
     CROW_ROUTE(app, "/api/categories").methods(crow::HTTPMethod::Post)(forWriters(context, createCategory));

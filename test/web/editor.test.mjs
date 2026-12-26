@@ -13,6 +13,7 @@ const entry = {
   currency: "JPY",
   originalAmount: null,
   categoryId: 1,
+  eventId: null,
   merchant: null,
   note: "",
   spentOn: "2027-01-20",
@@ -118,6 +119,7 @@ beforeEach(() => {
     me: { email: context.member },
     ledger: { startMonth: "2026-12", epoch: context.epoch },
     categories: [{ id: 1, icon: "", name: "c" }],
+    memories: { events: new Map() },
   };
   editor = createEditor({
     page,
@@ -735,6 +737,54 @@ test("a reread for an unknown category leaves the next dialog alone", async () =
   assert.equal($("editor-note").value, "other draft");
   await discard();
   assert.equal(rereads, 2);
+});
+
+test("an event alone can be linked, changed and cleared without changing the day", async () => {
+  const first = "62a92b01-aca3-452a-ac75-000000000001";
+  const second = "62a92b01-aca3-452a-ac75-000000000002";
+  for (const id of [first, second]) page.memories.events.set(id, { id, title: "Trip", startsOn: "2027-02-01" });
+  await open(entry);
+  const field = $("editor-event");
+  assert.equal(field.value, "");
+  assert.deepEqual(field.children.map(({ value }) => value), ["", first, second]);
+  field.value = second;
+  await tap("save");
+  const linked = next(entry, { eventId: second });
+  assert.equal(JSON.parse(calls[0].options.body).eventId, second);
+  await answer(0, ok(linked));
+  await open(linked);
+  assert.equal(field.value, second);
+  await tap("save");
+  assert.equal(calls.length, 1, "saving an unchanged link does nothing");
+  await open(linked);
+  field.value = first;
+  await tap("save");
+  const changed = next(linked, { eventId: first });
+  assert.equal(JSON.parse(calls[1].options.body).eventId, first);
+  await answer(1, ok(changed));
+  await open(changed);
+  field.value = "";
+  await tap("save");
+  assert.ok(!("eventId" in JSON.parse(calls[2].options.body)));
+  await answer(2, ok(next(changed, { eventId: null })));
+  assert.equal($("editor").open, false);
+});
+
+test("a conflict differing only by event needs confirmation and keeps the selected link", async () => {
+  const eventId = "62a92b01-aca3-452a-ac75-000000000001";
+  const linked = { ...entry, eventId };
+  await open(linked); // the page hasn't read this event yet
+  assert.equal($("editor-event").value, eventId);
+  $("editor-note").value = "n";
+  await tap("save");
+  assert.equal(JSON.parse(calls[0].options.body).eventId, eventId);
+  await answer(0, conflict(next(linked, { note: "n", eventId: null })));
+  assert.equal(success, null);
+  assert.equal($("editor-confirm").hidden, false);
+  mock.timers.tick(1000);
+  await tap("confirm");
+  const replacement = JSON.parse(calls[1].options.body);
+  assert.deepEqual([replacement.version, replacement.eventId], [2, eventId]);
 });
 
 test("a category the page has not read stays as it is", async () => {

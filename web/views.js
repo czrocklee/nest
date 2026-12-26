@@ -91,6 +91,7 @@ export function showView(name, top) {
 export const back = () => showView(origin);
 
 export function showForm() {
+  for (const id of ["event", "events", "recap"]) $(id).close();
   holdPage();
   showView("entry", 0);
 }
@@ -125,7 +126,9 @@ for (const id of ["show-sum", "hero"]) {
   $(id).addEventListener("click", () => $("breakdown").showModal());
 }
 $("show-menu").addEventListener("click", () => {
-  $("menu-history").hidden = $("menu-categories").hidden = page.ledger?.status !== "active";
+  for (const id of ["menu-events", "menu-year", "menu-history", "menu-categories"]) {
+    $(id).hidden = page.ledger?.status !== "active";
+  }
   $("menu").showModal();
 });
 $("menu-history").addEventListener("click", () => {

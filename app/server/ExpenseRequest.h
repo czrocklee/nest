@@ -9,6 +9,7 @@
 #include <nest/CatalogStore.h>
 #include <nest/Error.h>
 #include <nest/ExpenseStore.h>
+#include <nest/MemoryStore.h>
 
 #include <chrono>
 #include <cstdint>
@@ -23,6 +24,8 @@ namespace nest::server
 
   // The same for a PUT /api/expenses/{id} body.
   Result<ExpenseUpdate> parseExpenseUpdate(std::string_view body);
+
+  Result<EventAssignment> parseEventAssignment(std::string_view body);
 
   // The body of a command that only names the version it applies to.
   Result<std::int64_t> parseVersionRequest(std::string_view body);
@@ -61,6 +64,9 @@ namespace nest::server
 
   // A PUT /api/budget-changes/{month} body, month being that of the URL.
   Result<BudgetPut> parseBudgetPut(std::chrono::year_month month, std::string_view body);
+
+  Result<MonthMemory> parseMonthMemory(std::string const& month, std::string_view body);
+  Result<LifeEvent> parseLifeEvent(std::string const& id, std::string_view body);
 
   struct LedgerSetup final
   {

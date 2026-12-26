@@ -47,12 +47,20 @@ namespace
                                .spentOn = 2027y / std::chrono::January / 19d};
   }
 
+  std::string addEvent(SQLite::Database& connection, int const n)
+  {
+    auto const id = requestId(n);
+    connection.exec("INSERT INTO life_event (id, title, starts_on, ends_on) VALUES ('" + id +
+                    "', 'Trip', '2027-01-01', '2027-01-03')");
+    return id;
+  }
+
   std::string dump(SQLite::Database& connection)
   {
-    return nest::test::rowsAndAuditCount(
-      connection,
-      "expense",
-      "id, request_hash, amount, category_id, merchant, note, spent_on, version, updated_at, deleted_at");
+    return nest::test::rowsAndAuditCount(connection,
+                                         "expense",
+                                         "id, request_hash, amount, category_id, merchant, note, spent_on, event_id, "
+                                         "version, updated_by, updated_at, deleted_at");
   }
 } // namespace
 
@@ -106,12 +114,13 @@ TEST_CASE("ExpenseStore - the same request ID with any other content or actor is
   REQUIRE(ledger.create(draft(), kToday).has_value());
   auto const before = dump(ledger.connection());
 
-  auto variants = std::vector<ExpenseDraft>(5, draft());
+  auto variants = std::vector<ExpenseDraft>(6, draft());
   variants[0].amount = -1280;
   variants[1].categoryId = 2;
   variants[2].optMerchant.reset();
   variants[3].note = "x";
   variants[4].spentOn = 2027y / std::chrono::January / 30d;
+  variants[5].optEventId = requestId(77);
 
   for (auto const& variant : variants)
   {
@@ -167,6 +176,73 @@ TEST_CASE("ExpenseStore - the request hash is the canonical form v1, computed in
       ledger.create(entry, kToday, nest::test::kActor, nest::ExchangeRate{.micro = 1, .date = kToday}).has_value());
     CHECK(countRows(ledger.connection(), "expense WHERE request_hash = '" + hash + "'") == 1);
   }
+}
+
+TEST_CASE("ExpenseStore - an event is part of a payment request but replay returns the current association")
+{
+  auto ledger = LedgerFixture{kDecember};
+  auto& connection = ledger.connection();
+  auto const first = addEvent(connection, 91);
+  auto const second = addEvent(connection, 92);
+  connection.exec("INSERT INTO bill (category_id, merchant, amount) VALUES (1, 'Summit', 1280)");
+  auto payment = draft();
+  payment.optBillId = 1;
+  payment.optEventId = first;
+  auto const created = ledger.create(payment, kToday);
+  REQUIRE(created.has_value());
+  CHECK(created->expense.optEventId == first);
+  CHECK(countRows(connection,
+                  "audit_log WHERE command = 'expense.create' AND after_json ->> 'eventId' = '" + first + "'") == 1);
+
+  auto changed = payment;
+  changed.optEventId = second;
+  CHECK(codeOf(ledger.create(changed, kToday)) == Error::Code::RequestIdConflict);
+  changed = payment;
+  changed.optBillId.reset();
+  CHECK(codeOf(ledger.create(changed, kToday)) == Error::Code::RequestIdConflict);
+
+  auto update = change();
+  update.optEventId = second;
+  REQUIRE(ledger.update(1, update, kToday).has_value());
+  CHECK(countRows(connection,
+                  "audit_log WHERE command = 'expense.update' AND before_json ->> 'eventId' = '" + first +
+                    "' AND after_json ->> 'eventId' = '" + second + "'") == 1);
+  connection.exec("UPDATE life_event SET deleted_at = 'x' WHERE id = '" + first + "'");
+  auto const before = dump(connection);
+  auto const replay = ledger.create(payment, kToday);
+  REQUIRE(replay.has_value());
+  CHECK(replay->isReplay);
+  CHECK(replay->expense.optEventId == second);
+  CHECK(dump(connection) == before);
+
+  auto const cleared = ledger.update(1, change(2), kToday);
+  REQUIRE(cleared.has_value());
+  CHECK_FALSE(cleared->optEventId.has_value());
+  CHECK(countRows(connection, "expense WHERE event_id IS NULL") == 1);
+}
+
+TEST_CASE("ExpenseStore - only active events can receive expenses")
+{
+  auto ledger = LedgerFixture{kDecember};
+  auto& connection = ledger.connection();
+  auto const deleted = addEvent(connection, 91);
+  connection.exec("UPDATE life_event SET deleted_at = 'x'");
+  REQUIRE(ledger.create(draft(), kToday).has_value());
+  auto store = nest::ExpenseStore{connection};
+  auto const before = dump(connection);
+  for (auto const& id : {deleted, requestId(92)})
+  {
+    auto entry = draft(2);
+    entry.optEventId = id;
+    CHECK(codeOf(ledger.create(entry, kToday)) == Error::Code::InvalidInput);
+    auto update = change();
+    update.optEventId = id;
+    CHECK(codeOf(ledger.update(1, update, kToday)) == Error::Code::InvalidInput);
+    auto const assignment = nest::EventAssignment{.eventId = id, .expenses = {{1, 1}}};
+    CHECK(codeOf(store.assignEvent(assignment, ledger.writer(kToday))) == Error::Code::InvalidInput);
+    CHECK(codeOf(store.listEvent(id, kToday.year() / kToday.month())) == Error::Code::InvalidInput);
+  }
+  CHECK(dump(connection) == before);
 }
 
 TEST_CASE("ExpenseStore - an entry in yuan is stored in yen with the sum and the rate it came from")
@@ -395,6 +471,81 @@ TEST_CASE("ExpenseStore - list returns one month, newest first, without deleted 
     REQUIRE_FALSE(outsideRes.has_value());
     CHECK(outsideRes.error().code == Error::Code::InvalidInput);
   }
+}
+
+TEST_CASE("ExpenseStore - one event assignment spans months and audits the resulting versions once")
+{
+  auto ledger = LedgerFixture{kDecember};
+  auto& connection = ledger.connection();
+  auto const id = addEvent(connection, 91);
+  auto store = nest::ExpenseStore{connection};
+  ledger.spend(100, kDecember / 31d);
+  ledger.spend(200, kToday);
+  ledger.spend(300, kToday);
+  REQUIRE(ledger.update(2, change(), kToday).has_value());
+  auto const writer = ledger.writer(kToday, nest::test::kOtherActor);
+  auto const assignment = nest::EventAssignment{.eventId = id, .expenses = {{1, 1}, {2, 2}}};
+  REQUIRE(store.assignEvent(assignment, writer) == 2);
+  CHECK(countRows(connection,
+                  "expense WHERE event_id = '" + id +
+                    "' AND updated_by = 'b@example.test' "
+                    "AND updated_at = '2027-01-31T00:00:00Z'") == 2);
+  CHECK(countRows(connection, "audit_log WHERE command = 'event.assign'") == 1);
+  CHECK(countRows(connection,
+                  "audit_log WHERE command = 'event.assign' AND entity_id = '" + id +
+                    "' AND after_json ->> 'eventId' = entity_id AND json_array_length(after_json, '$.expenses') = 2 "
+                    "AND after_json ->> '$.expenses[0].id' = 1 AND after_json ->> '$.expenses[0].version' = 2 "
+                    "AND after_json ->> '$.expenses[1].id' = 2 AND after_json ->> '$.expenses[1].version' = 3") == 1);
+
+  auto const entries = store.listEvent(id, writer.currentMonth());
+  REQUIRE(entries.has_value());
+  REQUIRE(entries->size() == 2);
+  CHECK(entries->front().amount == -500);
+  CHECK(entries->front().version == 3);
+  CHECK(entries->front().optEventId == id);
+  CHECK(entries->back().amount == 100);
+  CHECK(entries->back().version == 2);
+  REQUIRE(ledger.remove(2, 3, kToday).has_value());
+  auto const live = store.listEvent(id, writer.currentMonth());
+  REQUIRE(live.has_value());
+  REQUIRE(live->size() == 1);
+  CHECK(live->front().id == 1);
+  auto const restored = ledger.restore(2, 4, kToday);
+  REQUIRE(restored.has_value());
+  CHECK(restored->optEventId == id);
+}
+
+TEST_CASE("ExpenseStore - a conflicting row or failed audit rolls back the whole assignment")
+{
+  auto ledger = LedgerFixture{kDecember};
+  auto& connection = ledger.connection();
+  auto const id = addEvent(connection, 91);
+  auto store = nest::ExpenseStore{connection};
+  ledger.spend(100, kToday);
+  ledger.spend(200, kToday);
+  ledger.spend(300, kToday);
+  REQUIRE(ledger.remove(3, 1, kToday).has_value());
+  auto assigned = draft();
+  assigned.optEventId = addEvent(connection, 92);
+  REQUIRE(ledger.create(assigned, kToday).has_value());
+  auto const writer = ledger.writer(kToday);
+  auto const before = dump(connection);
+  auto assignment = nest::EventAssignment{.eventId = id, .expenses = {{1, 1}, {2, 1}}};
+  auto old = writer;
+  old.epoch = requestId(77);
+  CHECK(codeOf(store.assignEvent(assignment, old)) == Error::Code::LedgerRestored);
+
+  for (auto const row : std::vector<nest::ExpenseVersion>{{2, 2}, {3, 2}, {4, 1}, {99, 1}})
+  {
+    assignment.expenses.back() = row;
+    CHECK(codeOf(store.assignEvent(assignment, writer)) == Error::Code::VersionConflict);
+    CHECK(dump(connection) == before);
+  }
+
+  assignment.expenses.back() = {2, 1};
+  nest::test::failAuditInserts(connection);
+  CHECK(codeOf(store.assignEvent(assignment, writer)) == Error::Code::Storage);
+  CHECK(dump(connection) == before);
 }
 
 TEST_CASE("ExpenseStore - search finds the entries that have every word, whatever month they are of")

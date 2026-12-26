@@ -14,6 +14,7 @@
     <link rel="stylesheet" href="/form.css" />
     <link rel="stylesheet" href="/overview.css" />
     <link rel="stylesheet" href="/dialog.css" />
+    <link rel="stylesheet" href="/memories.css" />
     <script type="module" src="/app.js"></script>
   </head>
   <body>
@@ -36,6 +37,7 @@
     </header>
     <main id="record" hidden>
       <fieldset id="entry" disabled>
+        <button type="button" id="active-event" hidden></button>
         <div id="categories"></div>
         <div id="merchants" class="row">
           <div id="recent"></div>
@@ -107,6 +109,13 @@
           <p><span id="trend-title" data-text="trend.title"></span><span id="trend-budget" data-text="trend.budget"></span></p>
           <div id="months"></div>
         </div>
+        <section id="keepsakes" data-label="memory.title" hidden>
+          <div class="row">
+            <button id="write-memory"></button>
+            <button id="show-recap" data-text="memory.recap"></button>
+          </div>
+          <div id="month-events"></div>
+        </section>
         <ul id="spending"></ul>
       </section>
       <div class="row" id="monthly">
@@ -120,6 +129,7 @@
       <ul id="entries" class="rows"></ul>
     </main>
     <main id="journal" hidden>
+      <button id="anniversary" hidden></button>
       <ul id="days-list" class="rows"></ul>
       <button id="older" hidden></button>
       <div class="row">
@@ -138,6 +148,7 @@
         <button type="button" id="close-search" data-text="close"></button>
       </div>
       <p id="search-status" class="muted" role="status"></p>
+      <div id="found-memories"></div>
       <ul id="found" class="rows"></ul>
     </section>
     <section id="history" aria-labelledby="history-title" hidden>
@@ -272,6 +283,7 @@
           <label><span data-text="category"></span> <select id="editor-category"></select></label>
           <label><span data-text="merchant"></span> <input id="editor-merchant" maxlength="64" autocomplete="off" /></label>
           <label><span data-text="note"></span> <input id="editor-note" maxlength="200" autocomplete="off" /></label>
+          <label id="editor-event-field" hidden><span data-text="memory.event"></span> <select id="editor-event"></select></label>
         </fieldset>
         <p id="editor-status" class="warn" role="status"></p>
         <button type="button" id="editor-confirm" class="warn"></button>
@@ -289,8 +301,76 @@
       </form>
     </dialog>
 
+    <dialog id="recap" aria-labelledby="recap-title">
+      <form method="dialog" class="row"><h2 id="recap-title"></h2><button data-label="close">×</button></form>
+      <div id="recap-content"></div>
+      <button id="recap-year" data-text="memory.year"></button>
+    </dialog>
+    <dialog id="yearbook" aria-labelledby="yearbook-title">
+      <form method="dialog" class="row"><h2 id="yearbook-title" data-text="memory.year"></h2><button data-label="close">×</button></form>
+      <div class="row">
+        <button id="earlier-year" data-label="memory.previousYear">‹</button>
+        <strong id="year-summary"></strong>
+        <button id="later-year" data-label="memory.nextYear">›</button>
+      </div>
+      <div id="year-months"></div>
+      <label><input type="checkbox" id="show-anniversary" /> <span data-text="memory.onThisDay"></span></label>
+    </dialog>
+    <dialog id="events" aria-labelledby="events-title">
+      <form method="dialog" class="row"><h2 id="events-title" data-text="memory.events"></h2><button data-label="close">×</button></form>
+      <button id="new-event" data-text="memory.create"></button>
+      <div id="all-events"></div>
+    </dialog>
+    <dialog id="event" aria-labelledby="event-title">
+      <form method="dialog" class="row"><h2 id="event-title"></h2><button data-label="close">×</button></form>
+      <p id="event-dates" class="muted"></p>
+      <p id="event-story"></p>
+      <div class="row">
+        <button id="edit-event" data-text="memory.edit"></button>
+        <button id="assign-event" data-text="memory.attach"></button>
+        <button id="toggle-event"></button>
+      </div>
+      <p id="event-total"></p>
+      <div id="event-categories"></div>
+      <p id="event-status" class="warn" role="status"></p>
+      <ul id="event-entries" class="rows"></ul>
+    </dialog>
+    <dialog id="memory-edit" aria-labelledby="memory-edit-title">
+      <form id="memory-form">
+        <h2 id="memory-edit-title" tabindex="-1" autofocus></h2>
+        <fieldset id="memory-fields">
+          <label><span data-text="memory.name"></span><input id="event-name" maxlength="64" autocomplete="off" /></label>
+          <label><span data-text="memory.start"></span><input type="date" id="event-start" required /></label>
+          <label><span data-text="memory.end"></span><input type="date" id="event-end" required /></label>
+        </fieldset>
+        <label><span class="muted" data-text="memory.shared"></span><textarea id="memory-text" rows="5" maxlength="500" data-placeholder="memory.hint"></textarea></label>
+        <p id="memory-status" class="warn" role="status"></p>
+        <div class="row">
+          <button type="button" id="remove-event" class="warn" data-text="remove"></button>
+          <button type="button" id="memory-edit-close" data-text="close"></button>
+          <button type="submit" id="memory-save" data-text="save"></button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="assign" aria-labelledby="assign-title">
+      <form id="assign-form">
+        <h2 id="assign-title" tabindex="-1" autofocus></h2>
+        <fieldset id="assign-fields">
+          <label><span data-text="memory.pickMonth"></span><select id="assign-month"></select></label>
+          <div id="assign-choices"></div>
+        </fieldset>
+        <p id="assign-status" class="warn" role="status"></p>
+        <div class="row">
+          <button type="button" id="assign-close" data-text="close"></button>
+          <button type="submit" id="assign-submit" data-text="memory.attach"></button>
+        </div>
+      </form>
+    </dialog>
+
     <dialog id="menu" aria-labelledby="menu-title">
       <form method="dialog" class="row"><h2 id="menu-title" data-text="nav.more"></h2><button data-label="close">×</button></form>
+      <button id="menu-events" data-text="memory.events"></button>
+      <button id="menu-year" data-text="memory.year"></button>
       <button id="menu-history" data-text="history.title"></button>
       <button id="menu-categories" data-text="form.manage"></button>
       <details id="timings" class="muted" hidden>

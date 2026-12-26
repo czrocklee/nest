@@ -38,6 +38,7 @@ namespace nest
       std::string spentOn{};
       std::int64_t version = 0;
       std::optional<std::string> deletedAt{};
+      std::optional<std::string> eventId{};
     };
 
     struct AbandonedRequestRecord final
@@ -47,7 +48,7 @@ namespace nest
 
     constexpr auto kSelectExpense =
       "SELECT id, request_id, amount, original_amount, rate_micro, rate_date, category_id, merchant, note, spent_on, "
-      "version, created_by, created_at, deleted_at";
+      "version, created_by, created_at, deleted_at, event_id";
 
     constexpr std::string_view currencyName(Currency const currency) noexcept
     {
@@ -69,7 +70,8 @@ namespace nest
               .note = expense.note,
               .spentOn = expense.spentOn,
               .version = expense.version,
-              .deletedAt = expense.optDeletedAt};
+              .deletedAt = expense.optDeletedAt,
+              .eventId = expense.optEventId};
     }
 
     // What a request ID stands for: canonical form v1 of design §7.3, each
@@ -95,6 +97,12 @@ namespace nest
         append(std::to_string(*draft.optBillId));
       }
 
+      if (draft.optEventId)
+      {
+        append("eventId");
+        append(*draft.optEventId);
+      }
+
       return text;
     }
 
@@ -117,7 +125,7 @@ namespace nest
       return pattern;
     }
 
-    // INSERT and UPDATE take the same columns from amount through spent_on.
+    // INSERT and UPDATE take the same columns from amount through event_id.
     void bindContent(SQLite::Statement& statement, ExpenseRecord const& record)
     {
       SQLite::bind(statement, record.amount, record.currency);
@@ -128,6 +136,7 @@ namespace nest
       detail::bindOptional(statement, 7, record.merchant);
       statement.bind(8, record.note);
       statement.bind(9, record.spentOn);
+      detail::bindOptional(statement, 10, record.eventId);
     }
 
     ExchangeRate readRate(SQLite::Column const& micro, SQLite::Column const& date)
@@ -153,7 +162,18 @@ namespace nest
         .createdBy = query.getColumn(11).getString(),
         .createdAt = query.getColumn(12).getString(),
         .optDeletedAt = detail::optionalText(query.getColumn(13)),
+        .optEventId = detail::optionalText(query.getColumn(14)),
       };
+    }
+
+    std::vector<Expense> readExpenses(SQLite::Statement& query)
+    {
+      auto expenses = std::vector<Expense>{};
+      while (query.executeStep())
+      {
+        expenses.push_back(readExpense(query));
+      }
+      return expenses;
     }
 
     // An abandonment by this actor stops a creation but confirms a repeated abandonment.
@@ -224,18 +244,30 @@ namespace nest
       return {};
     }
 
+    Result<> requireEvent(SQLite::Database& connection, std::string const& eventId)
+    {
+      auto query = SQLite::Statement{connection, "SELECT 1 FROM life_event WHERE id = ? AND deleted_at IS NULL"};
+      query.bind(1, eventId);
+      return query.executeStep() ? Result<>{} : makeError(Error::Code::InvalidInput, "eventId names no active event");
+    }
+
+    template<typename Content>
     Result<> checkContent(SQLite::Database& connection,
                           LedgerState const& state,
                           Writer const& writer,
-                          std::chrono::year_month_day const spentOn,
-                          std::int64_t const categoryId)
+                          Content const& content)
     {
-      if (auto const res = requireEntryDate(state, spentOn, writer.today, "spentOn"); !res)
+      if (auto const res = requireEntryDate(state, content.spentOn, writer.today, "spentOn"); !res)
       {
         return res;
       }
 
-      return detail::requireCategory(connection, categoryId);
+      if (auto const res = detail::requireCategory(connection, content.categoryId); !res)
+      {
+        return res;
+      }
+
+      return content.optEventId ? requireEvent(connection, *content.optEventId) : Result<>{};
     }
 
     std::optional<Expense> findById(SQLite::Database& connection, std::int64_t const id)
@@ -295,7 +327,7 @@ namespace nest
       if (replacement)
       {
         auto const& fields = replacement->fields;
-        if (auto const res = checkContent(connection, *stateRes, writer, fields.spentOn, fields.categoryId); !res)
+        if (auto const res = checkContent(connection, *stateRes, writer, fields); !res)
         {
           return std::unexpected(res.error());
         }
@@ -310,6 +342,7 @@ namespace nest
         expense.optMerchant = fields.optMerchant;
         expense.note = fields.note;
         expense.spentOn = formatDate(fields.spentOn);
+        expense.optEventId = fields.optEventId;
       }
       else
       {
@@ -320,15 +353,15 @@ namespace nest
       auto update = SQLite::Statement{
         connection,
         "UPDATE expense SET amount = ?, currency = ?, original_amount = ?, rate_micro = ?, rate_date = ?, "
-        "category_id = ?, merchant = ?, note = ?, spent_on = ?, version = ?, deleted_at = ?, updated_by = ?, "
-        "updated_at = ? WHERE id = ?"};
+        "category_id = ?, merchant = ?, note = ?, spent_on = ?, event_id = ?, version = ?, deleted_at = ?, "
+        "updated_by = ?, updated_at = ? WHERE id = ?"};
       auto after = recordOf(expense);
       bindContent(update, after);
-      update.bind(10, after.version);
-      detail::bindOptional(update, 11, after.deletedAt);
-      update.bind(12, writer.actor);
-      update.bind(13, at);
-      update.bind(14, id);
+      update.bind(11, after.version);
+      detail::bindOptional(update, 12, after.deletedAt);
+      update.bind(13, writer.actor);
+      update.bind(14, at);
+      update.bind(15, id);
       update.exec();
 
       auto const* const command = replacement ? "expense.update" : (restore ? "expense.restore" : "expense.delete");
@@ -388,7 +421,7 @@ namespace nest
         return ExpenseCreation{.expense = readExpense(stored), .isReplay = true};
       }
 
-      if (auto const res = checkContent(_connection, *stateRes, writer, draft.spentOn, draft.categoryId); !res)
+      if (auto const res = checkContent(_connection, *stateRes, writer, draft); !res)
       {
         return std::unexpected(res.error());
       }
@@ -419,7 +452,8 @@ namespace nest
                              .spentOn = spentOn,
                              .version = 1,
                              .createdBy = writer.actor,
-                             .createdAt = formatTimestamp(writer.at)};
+                             .createdAt = formatTimestamp(writer.at),
+                             .optEventId = draft.optEventId};
 
       if (auto const res = price(expense, draft.currency, draft.amount, optRate); !res)
       {
@@ -429,14 +463,14 @@ namespace nest
       auto insert = SQLite::Statement{
         _connection,
         "INSERT INTO expense (amount, currency, original_amount, rate_micro, rate_date, category_id, merchant, "
-        "note, spent_on, request_id, request_hash, created_by, created_at, updated_by, updated_at) "
-        "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?12, ?13)"};
+        "note, spent_on, event_id, request_id, request_hash, created_by, created_at, updated_by, updated_at) "
+        "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?13, ?14)"};
       auto record = recordOf(expense);
       bindContent(insert, record);
-      insert.bind(10, record.requestId);
-      insert.bind(11, *hashRes);
-      insert.bind(12, expense.createdBy);
-      insert.bind(13, expense.createdAt);
+      insert.bind(11, record.requestId);
+      insert.bind(12, *hashRes);
+      insert.bind(13, expense.createdBy);
+      insert.bind(14, expense.createdAt);
       insert.exec();
       expense.id = _connection.getLastInsertRowid();
 
@@ -542,6 +576,54 @@ namespace nest
     }
   }
 
+  Result<std::int64_t> ExpenseStore::assignEvent(EventAssignment const& assignment, Writer const& writer)
+  {
+    if (assignment.expenses.empty() || assignment.expenses.size() > kMaxEventAssignmentSize)
+    {
+      return makeError(Error::Code::InvalidInput, "invalid number of expenses to assign");
+    }
+
+    try
+    {
+      auto transaction = detail::LedgerWrite{_connection, writer.actor, writer.at};
+      if (auto const res = LedgerStore{_connection}.read(writer.currentMonth(), writer.epoch).and_then(requireStarted);
+          !res)
+      {
+        return std::unexpected(res.error());
+      }
+      if (auto const res = requireEvent(_connection, assignment.eventId); !res)
+      {
+        return std::unexpected(res.error());
+      }
+
+      auto update =
+        SQLite::Statement{_connection,
+                          "UPDATE expense SET event_id = ?, updated_by = ?, updated_at = ?, version = version + 1 "
+                          "WHERE id = ? AND version = ? AND deleted_at IS NULL AND event_id IS NULL"};
+      SQLite::bind(update, assignment.eventId, writer.actor, formatTimestamp(writer.at));
+      auto after = assignment;
+      for (auto& expense : after.expenses)
+      {
+        update.bind(4, expense.id);
+        update.bind(5, expense.version);
+        if (update.exec() != 1)
+        {
+          return makeError(Error::Code::VersionConflict, "an entry has changed since it was selected");
+        }
+        update.reset();
+        ++expense.version;
+      }
+
+      auto const audit = detail::AuditRecord<EventAssignment>{
+        .command = "event.assign", .entityId = assignment.eventId, .optAfter = std::move(after)};
+      return transaction.commit(audit, static_cast<std::int64_t>(assignment.expenses.size()));
+    }
+    catch (SQLite::Exception const& exception)
+    {
+      return std::unexpected(detail::sqliteError(exception, "cannot assign expenses to an event"));
+    }
+  }
+
   Result<std::optional<Expense>> ExpenseStore::find(std::int64_t const id) const
   {
     try
@@ -611,18 +693,39 @@ namespace nest
                                        (includeDeleted ? "" : "deleted_at IS NULL AND ") +
                                        "spent_on BETWEEN ?1 || '-01' AND ?1 || '-31' ORDER BY spent_on DESC, id DESC"};
       query.bind(1, formatMonth(month));
-      auto expenses = std::vector<Expense>{};
-
-      while (query.executeStep())
-      {
-        expenses.push_back(readExpense(query));
-      }
-
-      return expenses;
+      return readExpenses(query);
     }
     catch (SQLite::Exception const& exception)
     {
       return std::unexpected(detail::sqliteError(exception, "cannot list expenses"));
+    }
+  }
+
+  Result<std::vector<Expense>> ExpenseStore::listEvent(std::string const& eventId,
+                                                       std::chrono::year_month const currentMonth) const
+  {
+    try
+    {
+      auto const snapshot = SQLite::Transaction{_connection, SQLite::TransactionBehavior::DEFERRED};
+      if (auto const res = LedgerStore{_connection}.read(currentMonth).and_then(requireStarted); !res)
+      {
+        return std::unexpected(res.error());
+      }
+      if (auto const res = requireEvent(_connection, eventId); !res)
+      {
+        return std::unexpected(res.error());
+      }
+
+      auto query =
+        SQLite::Statement{_connection,
+                          std::string{kSelectExpense} +
+                            " FROM expense WHERE event_id = ? AND deleted_at IS NULL ORDER BY spent_on DESC, id DESC"};
+      query.bind(1, eventId);
+      return readExpenses(query);
+    }
+    catch (SQLite::Exception const& exception)
+    {
+      return std::unexpected(detail::sqliteError(exception, "cannot list the expenses of an event"));
     }
   }
 
