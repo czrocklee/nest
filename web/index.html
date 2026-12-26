@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#faf9f4" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#15211f" media="(prefers-color-scheme: dark)" />
+    <title>Nest</title>
+    <!-- Behind Access the manifest needs the session cookie like any page. -->
+    <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="apple-touch-icon" href="/icon-180.png" />
+    <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/form.css" />
+    <link rel="stylesheet" href="/overview.css" />
+    <link rel="stylesheet" href="/dialog.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header id="bar">
+      <button type="button" id="balance" disabled>
+        <span id="remaining" data-text="loading"></span>
+        <span id="spent"></span>
+      </button>
+      <nav data-label="nav.ledger">
+        <button type="button" id="show-overview" aria-controls="listed" data-text="nav.overview"></button>
+        <button type="button" id="show-form" aria-controls="record" data-text="nav.entry"></button>
+        <button type="button" id="show-journal" aria-controls="journal" data-text="nav.journal"></button>
+      </nav>
+      <div class="tools">
+        <button type="button" id="show-search" data-label="search.title" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+        </button>
+        <button type="button" id="show-menu" data-label="nav.more">⋯</button>
+      </div>
+    </header>
+    <main id="record" hidden>
+      <fieldset id="entry" disabled>
+        <div id="categories"></div>
+        <div id="merchants" class="row">
+          <div id="recent"></div>
+          <input id="merchant" maxlength="64" data-placeholder="form.newMerchant" data-label="merchant" autocomplete="off" enterkeyhint="done" />
+        </div>
+        <div id="figures" class="row">
+          <button type="button" id="show-days" aria-expanded="false" aria-controls="days"></button>
+          <button type="button" id="mark" hidden></button>
+          <div id="amount" class="muted"><span id="sign"></span><button type="button" id="currency">¥</button><output id="digits">0</output></div>
+          <div id="days" role="group" data-label="date" hidden>
+            <label id="date-field"><span data-text="form.otherDate"></span><input type="date" id="date" /></label>
+          </div>
+        </div>
+        <div id="keypad"></div>
+        <button type="button" id="submit" disabled></button>
+      </fieldset>
+      <div id="messages">
+        <div id="notice" class="empty" role="status">
+          <p id="notice-text"></p>
+          <div id="notice-actions"></div>
+        </div>
+        <div id="toasts" role="status"></div>
+      </div>
+      <div id="status">
+        <div class="badges">
+          <button id="unsent" aria-controls="waiting" aria-expanded="false"></button>
+          <div id="checks"></div>
+          <button id="show-bills" aria-controls="bills" aria-expanded="false" hidden></button>
+        </div>
+        <ul id="waiting" class="rows" hidden></ul>
+        <ul id="bills" class="rows" hidden></ul>
+      </div>
+      <ul id="preview" class="rows"></ul>
+      <button id="all-days" data-text="nav.all"></button>
+    </main>
+
+    <form id="setup" aria-labelledby="setup-title" hidden>
+      <h2 id="setup-title" data-text="setup.title"></h2>
+      <p class="muted" data-text="setup.explanation"></p>
+      <fieldset id="setup-fields">
+        <label><span data-text="setup.start"></span> <select id="setup-month"></select></label>
+        <label><span data-text="setup.budget"></span> <input id="setup-budget" inputmode="numeric" autocomplete="off" data-placeholder="setup.hint" /></label>
+      </fieldset>
+      <p id="setup-note" class="muted"></p>
+      <p id="setup-status" class="warn" role="status"></p>
+      <button type="submit" id="setup-submit" disabled></button>
+    </form>
+
+    <main id="listed" hidden>
+      <section id="overview" data-label="overview.title">
+        <div id="month-bar" class="row" hidden>
+          <button type="button" id="previous-month" data-label="list.previousMonth">‹</button>
+          <div><strong id="month"></strong><span id="month-spent"></span></div>
+          <button type="button" id="this-month" data-text="list.thisMonth" hidden></button>
+          <button type="button" id="next-month" data-label="list.nextMonth">›</button>
+        </div>
+        <button id="hero">
+          <span id="hero-label"></span><strong id="hero-amount"></strong>
+          <span id="progress" hidden><span></span></span>
+          <span id="hero-spent"></span><span id="hero-available"></span>
+        </button>
+        <div id="tools" class="row">
+          <button id="show-sum" data-text="overview.breakdown"></button>
+          <button id="show-budget" data-text="overview.changeBudget" disabled></button>
+          <button id="show-adjustment" data-text="overview.addAdjustment" hidden></button>
+          <button id="show-month-entries" data-text="nav.monthEntries" hidden></button>
+        </div>
+        <div id="trend" role="group" aria-labelledby="trend-title" hidden>
+          <p><span id="trend-title" data-text="trend.title"></span><span id="trend-budget" data-text="trend.budget"></span></p>
+          <div id="months"></div>
+        </div>
+        <ul id="spending"></ul>
+      </section>
+      <div class="row" id="monthly">
+        <strong data-text="nav.monthEntries"></strong>
+        <button type="button" id="show-deleted" aria-pressed="false" data-text="list.showDeleted" hidden></button>
+      </div>
+      <div id="filter" class="row" role="status" hidden>
+        <div><strong id="filter-name"></strong><span id="filter-sum"></span></div>
+        <button type="button" id="show-all" data-text="list.showAll"></button>
+      </div>
+      <ul id="entries" class="rows"></ul>
+    </main>
+    <main id="journal" hidden>
+      <ul id="days-list" class="rows"></ul>
+      <button id="older" hidden></button>
+      <div class="row">
+        <button id="monthly-link" data-text="nav.deleted"></button>
+        <button id="show-history" data-text="history.title" hidden></button>
+      </div>
+    </main>
+
+    <footer id="dock" hidden>
+      <button id="jump"></button>
+      <button id="show-entry" data-text="list.newEntry"></button>
+    </footer>
+    <section id="search" data-label="search.title" hidden>
+      <div class="row">
+        <input type="search" id="search-text" maxlength="64" data-placeholder="search.hint" data-label="search.title" autocomplete="off" enterkeyhint="search" />
+        <button type="button" id="close-search" data-text="close"></button>
+      </div>
+      <p id="search-status" class="muted" role="status"></p>
+      <ul id="found" class="rows"></ul>
+    </section>
+    <section id="history" aria-labelledby="history-title" hidden>
+      <div class="row">
+        <h2 id="history-title" data-text="history.title"></h2>
+        <button type="button" id="history-recording" aria-pressed="false" data-text="history.includeRecording"></button>
+        <button type="button" id="close-history" data-text="close"></button>
+      </div>
+      <ul id="changes" class="rows"></ul>
+      <p id="history-status" class="muted" role="status"></p>
+      <button type="button" id="history-older" hidden></button>
+    </section>
+    <dialog id="breakdown" aria-labelledby="sum-title">
+      <form method="dialog" class="row"><h2 id="sum-title" data-text="overview.breakdown"></h2><button data-label="close">×</button></form>
+      <dl id="sum"></dl>
+    </dialog>
+    <dialog id="choose-day" aria-labelledby="days-title">
+      <form method="dialog" class="row"><h2 id="days-title" data-text="nav.week"></h2><button data-label="close">×</button></form>
+      <div id="week"></div>
+      <button id="by-month" data-text="nav.byMonth"></button>
+    </dialog>
+    <dialog id="compare" aria-labelledby="compare-title">
+      <form method="dialog" class="row">
+        <h2 id="compare-title" tabindex="-1" data-text="twin.title" autofocus></h2>
+        <button id="compare-close" data-label="close">×</button>
+      </form>
+      <div id="comparison"></div>
+    </dialog>
+    <dialog id="decision" aria-labelledby="decision-title">
+      <form method="dialog" class="row">
+        <h2 id="decision-title" tabindex="-1" autofocus></h2><button data-label="close">×</button>
+      </form>
+      <button id="decline" hidden></button>
+      <button id="proceed"></button>
+    </dialog>
+    <dialog id="resume" aria-labelledby="resume-title">
+      <form method="dialog" class="row"><h2 id="resume-title"></h2><button data-label="close">×</button></form>
+      <button id="append-draft" data-text="form.appendDraft"></button>
+      <button id="new-draft" data-text="form.newDraft"></button>
+    </dialog>
+
+    <dialog id="budget" aria-labelledby="budget-title">
+      <form id="budget-form">
+        <!-- Takes the focus, so opening does not bring up the keyboard. -->
+        <h2 id="budget-title" tabindex="-1" data-text="budget.title" autofocus></h2>
+        <fieldset id="budget-fields">
+          <ul id="budget-changes"></ul>
+          <label><span data-text="budget.from"></span> <input type="month" id="budget-month" placeholder="2027-01" required /></label>
+          <label><span data-text="budget.monthly"></span> <input id="budget-amount" inputmode="numeric" autocomplete="off" data-placeholder="budget.hint" /></label>
+        </fieldset>
+        <p id="budget-preview" role="status"></p>
+        <p id="budget-status" class="warn" role="status"></p>
+        <div class="row">
+          <button type="button" id="budget-remove" class="warn" data-text="remove"></button>
+          <button type="button" id="budget-close" data-text="close"></button>
+          <button type="submit" id="budget-submit"></button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="adjustment" aria-labelledby="adjustment-title">
+      <form id="adjustment-form">
+        <h2 id="adjustment-title" tabindex="-1" autofocus></h2>
+        <p class="muted" data-text="adjustment.explanation"></p>
+        <fieldset id="adjustment-fields">
+          <label><span data-text="amount"></span> <input id="adjustment-amount" inputmode="numeric" autocomplete="off" /></label>
+          <div class="ways" role="radiogroup" data-label="adjustment.ways">
+            <label><input type="radio" name="way" id="adjustment-in" checked /><span data-text="adjustment.in"></span></label>
+            <label><input type="radio" name="way" id="adjustment-out" /><span data-text="adjustment.out"></span></label>
+          </div>
+          <label><span data-text="reason"></span> <input id="adjustment-reason" maxlength="64" autocomplete="off" data-placeholder="adjustment.hint" /></label>
+          <label><span data-text="date"></span> <input type="date" id="adjustment-date" required /></label>
+        </fieldset>
+        <p id="adjustment-status" class="warn" role="status"></p>
+        <div class="row">
+          <button type="button" id="adjustment-remove" class="warn" data-text="remove"></button>
+          <button type="button" id="adjustment-close" data-text="close"></button>
+          <button type="submit" id="adjustment-submit"></button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="bill" aria-labelledby="bill-title">
+      <form id="bill-form">
+        <h2 id="bill-title" tabindex="-1" data-text="bill.title" autofocus></h2>
+        <p id="bill-name"></p>
+        <p class="muted" data-text="bill.explanation"></p>
+        <fieldset id="bill-fields">
+          <label><span data-text="amount"></span> <input id="bill-amount" inputmode="numeric" autocomplete="off" data-placeholder="bill.hint" /></label>
+        </fieldset>
+        <p id="bill-status" class="warn" role="status"></p>
+        <button type="button" id="bill-skip" data-text="bill.skip"></button>
+        <div class="row">
+          <button type="button" id="bill-remove" class="warn" data-text="bill.remove"></button>
+          <button type="button" id="bill-close" data-text="close"></button>
+          <button type="submit" id="bill-submit"></button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="catalog" aria-labelledby="catalog-title">
+      <form id="catalog-form">
+        <h2 id="catalog-title" tabindex="-1" data-text="catalog.title" autofocus></h2>
+        <fieldset id="catalog-fields">
+          <ul id="catalog-list"></ul>
+          <div class="row">
+            <strong id="catalog-target"></strong>
+            <button type="button" id="catalog-new" data-text="catalog.addNew"></button>
+          </div>
+          <label><span data-text="catalog.name"></span> <input id="catalog-name" maxlength="64" autocomplete="off" /></label>
+          <label><span data-text="catalog.icon"></span> <input id="catalog-icon" maxlength="16" autocomplete="off" data-placeholder="catalog.hint" /></label>
+        </fieldset>
+        <p id="catalog-status" class="warn" role="status"></p>
+        <div class="row">
+          <button type="button" id="catalog-close" data-text="close"></button>
+          <button type="submit" id="catalog-submit"></button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="editor" aria-labelledby="editor-title">
+      <form id="editor-form">
+        <!-- Takes the focus, so opening does not bring up the keyboard. -->
+        <div class="row">
+          <h2 id="editor-title" tabindex="-1" autofocus></h2>
+          <button type="button" id="editor-remove" class="warn" data-text="remove"></button>
+        </div>
+        <p id="editor-summary"></p>
+        <fieldset id="editor-fields">
+          <label><span id="editor-unit"></span> <input id="editor-amount" inputmode="decimal" autocomplete="off" /></label>
+          <label><span data-text="date"></span> <input type="date" id="editor-date" required /></label>
+          <label><span data-text="category"></span> <select id="editor-category"></select></label>
+          <label><span data-text="merchant"></span> <input id="editor-merchant" maxlength="64" autocomplete="off" /></label>
+          <label><span data-text="note"></span> <input id="editor-note" maxlength="200" autocomplete="off" /></label>
+        </fieldset>
+        <p id="editor-status" class="warn" role="status"></p>
+        <button type="button" id="editor-confirm" class="warn"></button>
+        <div class="row">
+          <button type="button" id="editor-return" data-text="editor.refund"></button>
+          <button type="button" id="editor-bill" data-text="editor.bill"></button>
+        </div>
+        <div class="row">
+          <span class="end">
+            <button type="button" id="editor-close" data-text="close"></button>
+            <button type="submit" id="editor-save" data-text="save"></button>
+            <button type="button" id="editor-restore" data-text="editor.restore"></button>
+          </span>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="menu" aria-labelledby="menu-title">
+      <form method="dialog" class="row"><h2 id="menu-title" data-text="nav.more"></h2><button data-label="close">×</button></form>
+      <button id="menu-history" data-text="history.title"></button>
+      <button id="menu-categories" data-text="form.manage"></button>
+      <details id="timings" class="muted" hidden>
+        <summary id="timings-summary"></summary>
+        <ol id="timings-list"></ol>
+        <button type="button" id="timings-clear" data-text="timings.clear"></button>
+      </details>
+      <div id="languages" class="muted"></div>
+    </dialog>
+  </body>
+</html>

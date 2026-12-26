@@ -82,6 +82,7 @@ add_executable(nest-admin app/admin/main.cpp)
 target_link_libraries(nest-admin PRIVATE nest_admin_options)
 
 install(TARGETS nest-server nest-admin RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(DIRECTORY web/ DESTINATION ${CMAKE_INSTALL_DATADIR}/nest/web)
 
 if(NEST_BUILD_TESTS)
   find_package(Catch2 3 CONFIG REQUIRED)
@@ -114,7 +115,7 @@ if(NEST_BUILD_TESTS)
   catch_discover_tests(nest-tests)
 
   find_program(NODE_EXECUTABLE node REQUIRED)
-  foreach(suite IN ITEMS adjustment audit budget catalog entry editor pending settings)
+  foreach(suite IN ITEMS adjustment audit budget catalog entry editor pending settings text)
     add_test(NAME web.${suite} COMMAND ${NODE_EXECUTABLE} --test ${CMAKE_CURRENT_SOURCE_DIR}/test/web/${suite}.test.mjs)
   endforeach()
 endif()
