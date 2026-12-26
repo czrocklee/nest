@@ -61,6 +61,15 @@ target_link_libraries(nest_rates PUBLIC nest_core PRIVATE glaze::glaze httplib::
 add_library(nest_admin_options STATIC app/admin/AdminOptions.cpp)
 target_link_libraries(nest_admin_options PUBLIC nest_core)
 
+add_library(nest_server STATIC
+  app/server/ExpenseRequest.cpp
+  app/server/ServerOptions.cpp
+)
+target_link_libraries(nest_server
+  PUBLIC nest_access nest_rates
+  PRIVATE nlohmann_json::nlohmann_json
+)
+
 add_executable(nest-admin app/admin/main.cpp)
 target_link_libraries(nest-admin PRIVATE nest_admin_options)
 
@@ -81,13 +90,15 @@ if(NEST_BUILD_TESTS)
     test/CalendarTest.cpp
     test/CatalogStoreTest.cpp
     test/ExchangeRateTest.cpp
+    test/ExpenseRequestTest.cpp
     test/ExpenseStoreTest.cpp
     test/LedgerStoreTest.cpp
     test/MembersTest.cpp
     test/MigrationTest.cpp
+    test/ServerOptionsTest.cpp
   )
   target_link_libraries(nest-tests
-    PRIVATE nest_access nest_rates nest_admin_options Catch2::Catch2WithMain
+    PRIVATE nest_server nest_admin_options Catch2::Catch2WithMain
             jwt-cpp::jwt-cpp nlohmann_json::nlohmann_json OpenSSL::Crypto
   )
 
