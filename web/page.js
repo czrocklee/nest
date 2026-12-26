@@ -1,0 +1,117 @@
+// What the page knows, how it asks the server, and how it names what it has.
+
+import { daysBefore, entered, todayInTokyo, yen, yuan } from "./entry.js";
+import { longDay, shortDay, t } from "./text.js";
+
+export const kNoBills = { month: "", bills: [] };
+
+export const page = {
+  me: null, // fixed when the page loads; another member means a new page
+  ledger: null,
+  categories: [],
+  merchants: [], // {name, categoryId}, latest first
+  bills: kNoBills, // those that come monthly, and the month they are recorded in or not
+  month: null, // the month in the overview; null follows the current one
+  requestedMonth: null, // what to read, including on retry
+  currentExpenses: [], // for bill checks, even when looking at a past month
+  showsDeleted: false,
+  isSending: false, // what is waiting, to the server
+  // An entry is on its way out of the form or back into it, which is locked
+  // meanwhile.
+  isBusy: false,
+  // An entry could not be kept, or not in time, so it is unknown whether it was.
+  // Nothing may be recorded until the page has loaded again.
+  isStuck: false,
+};
+
+// Whether there is nothing to record in yet: no ledger, or one of a later month.
+export const isWaitingToStart = () => page.ledger !== null && page.ledger.status !== "active";
+
+// What app.js, which puts the page together, gives to the modules it imports.
+export const app = {};
+
+// ---------------------------------------------------------------- the server
+
+const kSendTimeoutMs = 10_000;
+
+export class SignedOut extends Error {}
+
+async function api(path, options = {}) {
+  const response = await fetch(path, {
+    ...options,
+    redirect: "error", // never an answer from Nest
+    headers: { "X-Requested-With": "XMLHttpRequest", ...options.headers },
+    signal: AbortSignal.timeout(kSendTimeoutMs),
+  });
+  const isJson = (response.headers.get("Content-Type") ?? "").startsWith("application/json");
+  return { status: response.status, body: isJson ? await response.json() : null };
+}
+
+export async function read(path) {
+  const reply = await api(path);
+
+  if (reply.status === 401) {
+    throw new SignedOut();
+  }
+
+  if (reply.status !== 200 || reply.body === null) {
+    throw new Error(reply.body?.error?.message ?? `HTTP ${reply.status}`);
+  }
+
+  return reply.body;
+}
+
+// Calls the server for an entry, or for what comes before every epoch; no usable
+// answer is a reply without status.
+export async function call(path, entry, options = {}) {
+  const headers = { "X-Nest-Member": entry.member, ...(entry.epoch !== undefined && { "X-Nest-Epoch": entry.epoch }) };
+
+  if (options.method !== undefined) {
+    headers["Content-Type"] = "application/json";
+  }
+
+  try {
+    return await api(path, { ...options, headers });
+  } catch {
+    return { status: 0, body: null };
+  }
+}
+
+// ---------------------------------------------------------------- names
+
+export const categoryOf = (id) => page.categories.find((category) => category.id === id);
+export const nameOfCategory = (id) => categoryOf(id)?.name;
+export const nameOrId = (id) => nameOfCategory(id) ?? t.unknownCategory(id);
+
+export const recorderOf = ({ createdBy, createdByName }) => (createdBy === page.me.email ? t.me : createdByName);
+
+export function nameOfDay(date, today = todayInTokyo()) {
+  return t.days.find((_, i) => date === daysBefore(today, i)) ?? shortDay(date);
+}
+
+// With its year unless that is the current one, for a list of more than a month.
+export function nameOfAnyDay(date, today = todayInTokyo()) {
+  return date.slice(0, 4) === today.slice(0, 4) ? nameOfDay(date, today) : longDay(date);
+}
+
+export const dayLabel = (date) => (date === todayInTokyo() ? t.days[0] : shortDay(date));
+
+export const labelFor = ({ spentOn, merchant }, categoryName, amount) =>
+  [dayLabel(spentOn), categoryName, merchant, amount].filter(Boolean).join(" ");
+
+export const isInYuan = ({ currency }) => currency === "CNY";
+
+// The amount of a recorded entry, with the yuan it came from.
+export const amountsOf = (expense) =>
+  `${yen(expense.amount)}${isInYuan(expense) ? t.aside(yuan(expense.originalAmount)) : ""}`;
+
+export function labelOf(entry) {
+  const request = JSON.parse(entry.body);
+  return labelFor(request, entry.categoryName, entered(request));
+}
+
+// With the year, since the dialog may be about any.
+export const nameOf = (expense) =>
+  [expense.spentOn, nameOrId(expense.categoryId), expense.merchant, amountsOf(expense), expense.note]
+    .filter(Boolean)
+    .join(" ");

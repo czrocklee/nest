@@ -28,6 +28,7 @@ in
         ../include
         ../lib
         ../app
+        ../web
         ../test
       ];
     };

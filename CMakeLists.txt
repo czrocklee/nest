@@ -112,4 +112,9 @@ if(NEST_BUILD_TESTS)
 
   include(Catch)
   catch_discover_tests(nest-tests)
+
+  find_program(NODE_EXECUTABLE node REQUIRED)
+  foreach(suite IN ITEMS entry)
+    add_test(NAME web.${suite} COMMAND ${NODE_EXECUTABLE} --test ${CMAKE_CURRENT_SOURCE_DIR}/test/web/${suite}.test.mjs)
+  endforeach()
 endif()
