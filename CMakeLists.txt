@@ -114,6 +114,24 @@ if(NEST_BUILD_TESTS)
   include(Catch)
   catch_discover_tests(nest-tests)
 
+  # Test-only stand-ins for Cloudflare Access; never installed.
+  add_executable(nest-test-server test/integration/TestServer.cpp)
+  target_link_libraries(nest-test-server PRIVATE nest_server)
+
+  add_executable(nest-test-access test/integration/TestAccess.cpp)
+  target_link_libraries(nest-test-access
+    PRIVATE nest_access jwt-cpp::jwt-cpp nlohmann_json::nlohmann_json OpenSSL::Crypto
+  )
+
+  find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
+  add_test(
+    NAME integration.cli
+    COMMAND Python3::Interpreter -I ${CMAKE_CURRENT_SOURCE_DIR}/test/integration/cli_test.py
+            $<TARGET_FILE:nest-server> $<TARGET_FILE:nest-admin> ${CMAKE_CURRENT_SOURCE_DIR}/web
+            $<TARGET_FILE:nest-test-server> $<TARGET_FILE:nest-test-access>
+  )
+  set_tests_properties(integration.cli PROPERTIES TIMEOUT 300)
+
   find_program(NODE_EXECUTABLE node REQUIRED)
   foreach(suite IN ITEMS adjustment audit budget catalog entry editor pending settings text)
     add_test(NAME web.${suite} COMMAND ${NODE_EXECUTABLE} --test ${CMAKE_CURRENT_SOURCE_DIR}/test/web/${suite}.test.mjs)
