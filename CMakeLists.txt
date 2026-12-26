@@ -29,6 +29,7 @@ add_library(nest_core STATIC
   lib/BalanceProjection.cpp
   lib/BudgetStore.cpp
   lib/Calendar.cpp
+  lib/CatalogStore.cpp
   lib/Database.cpp
   lib/Error.cpp
   lib/ExpenseStore.cpp
@@ -63,6 +64,7 @@ if(NEST_BUILD_TESTS)
     test/BalanceProjectionTest.cpp
     test/BudgetStoreTest.cpp
     test/CalendarTest.cpp
+    test/CatalogStoreTest.cpp
     test/ExchangeRateTest.cpp
     test/ExpenseStoreTest.cpp
     test/LedgerStoreTest.cpp
