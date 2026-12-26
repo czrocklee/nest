@@ -24,8 +24,10 @@ set_target_properties(httplib::httplib PROPERTIES INTERFACE_COMPILE_DEFINITIONS 
 add_compile_options(-Wall -Wextra -Wpedantic -Werror=return-type)
 
 add_library(nest_core STATIC
+  lib/AdjustmentStore.cpp
   lib/BillStore.cpp
   lib/BalanceProjection.cpp
+  lib/BudgetStore.cpp
   lib/Calendar.cpp
   lib/Database.cpp
   lib/Error.cpp
@@ -55,9 +57,11 @@ if(NEST_BUILD_TESTS)
   enable_testing()
 
   add_executable(nest-tests
+    test/AdjustmentStoreTest.cpp
     test/BillStoreTest.cpp
     test/AdminOptionsTest.cpp
     test/BalanceProjectionTest.cpp
+    test/BudgetStoreTest.cpp
     test/CalendarTest.cpp
     test/ExchangeRateTest.cpp
     test/ExpenseStoreTest.cpp
