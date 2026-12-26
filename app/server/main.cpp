@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Nest Contributors
+
+#include "Server.h"
+#include "ServerOptions.h"
+#include <nest/ExchangeRate.h>
+#include <nest/JwksClient.h>
+
+#include <chrono>
+#include <cstdio>
+#include <span>
+
+int main(int argc, char** argv)
+{
+  constexpr auto kJwksTimeout = std::chrono::seconds{10};
+  // For connecting and for the answer each: the page gives a send ten seconds.
+  constexpr auto kRateTimeout = std::chrono::seconds{3};
+  constexpr auto kRateRest = std::chrono::seconds{60};
+
+  auto const optionsRes =
+    nest::server::parseServerOptions(std::span<char const* const>{argv, static_cast<std::size_t>(argc)});
+
+  if (!optionsRes)
+  {
+    std::fprintf(stderr, "nest-server: %s\n%s", optionsRes.error().message.c_str(), nest::server::serverUsage().data());
+    return 2;
+  }
+
+  auto rates =
+    nest::RateBook{[](std::chrono::year_month_day const day) { return nest::fetchRate(day, kRateTimeout); }, kRateRest};
+  return nest::server::runServer(
+    *optionsRes,
+    [teamDomain = optionsRes->accessTeamDomain] { return nest::fetchAccessKeys(teamDomain, kJwksTimeout); },
+    rates);
+}

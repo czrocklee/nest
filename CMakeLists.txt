@@ -10,6 +10,7 @@ option(NEST_BUILD_TESTS "Build and register the CTest suites" ON)
 
 include(GNUInstallDirs)
 
+find_package(Threads REQUIRED)
 find_package(OpenSSL REQUIRED)
 find_package(SQLiteCpp CONFIG REQUIRED)
 find_package(glaze CONFIG REQUIRED)
@@ -22,6 +23,8 @@ find_package(httplib CONFIG REQUIRED)
 get_target_property(httplib_definitions httplib::httplib INTERFACE_COMPILE_DEFINITIONS)
 list(FILTER httplib_definitions EXCLUDE REGEX "NON_BLOCKING_GETADDRINFO")
 set_target_properties(httplib::httplib PROPERTIES INTERFACE_COMPILE_DEFINITIONS "${httplib_definitions}")
+
+find_package(Crow CONFIG REQUIRED)
 
 add_compile_options(-Wall -Wextra -Wpedantic -Werror=return-type)
 
@@ -63,17 +66,22 @@ target_link_libraries(nest_admin_options PUBLIC nest_core)
 
 add_library(nest_server STATIC
   app/server/ExpenseRequest.cpp
+  app/server/HealthListener.cpp
+  app/server/Server.cpp
   app/server/ServerOptions.cpp
 )
 target_link_libraries(nest_server
   PUBLIC nest_access nest_rates
-  PRIVATE nlohmann_json::nlohmann_json
+  PRIVATE Crow::Crow glaze::glaze httplib::httplib nlohmann_json::nlohmann_json Threads::Threads
 )
+
+add_executable(nest-server app/server/main.cpp)
+target_link_libraries(nest-server PRIVATE nest_server)
 
 add_executable(nest-admin app/admin/main.cpp)
 target_link_libraries(nest-admin PRIVATE nest_admin_options)
 
-install(TARGETS nest-admin RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS nest-server nest-admin RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 if(NEST_BUILD_TESTS)
   find_package(Catch2 3 CONFIG REQUIRED)

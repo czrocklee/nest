@@ -60,6 +60,6 @@ in
       description = "Household budget ledger for two";
       license = lib.licenses.mit;
       platforms = lib.platforms.linux;
-      mainProgram = "nest-admin";
+      mainProgram = "nest-server";
     };
   }
