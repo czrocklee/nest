@@ -1,0 +1,509 @@
+#entry {
+  --tile: 56px;
+  --art: 29px;
+  --tile-gap: 3px;
+  --shop: 35px;
+  --figures: 59px;
+  --key: 47px;
+  --submit: 50px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+#entry:disabled :is(button, input) {
+  transition: opacity 0.15s 0.25s;
+}
+#categories {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-rows: var(--tile);
+  height: calc(3 * var(--tile) + 2 * var(--tile-gap));
+  gap: var(--tile-gap) 4px;
+  margin: 9px -3px 6px;
+}
+/* The rest scrolls in the same three rows; the keys never move. */
+#categories.rest {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+#categories button:last-child {
+  grid-area: 3 / 4;
+}
+#categories button {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--tile-gap);
+  padding: 0;
+  border: 0;
+  border-radius: 15px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.35;
+}
+#categories .icon {
+  width: var(--art);
+  height: var(--art);
+}
+#categories .icon:not(.illustrated) {
+  display: grid;
+  place-items: center;
+  font-size: 20px;
+  line-height: 1;
+}
+#categories [data-id=""] .icon {
+  color: var(--muted);
+  background: var(--soft);
+  border-radius: 11px;
+}
+#categories .name {
+  max-width: 92%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#categories button:active {
+  background: var(--soft);
+}
+#categories button[aria-pressed="true"],
+#recent button[aria-pressed="true"],
+#days button[aria-pressed="true"] {
+  background: var(--mint);
+  color: var(--green);
+  box-shadow: inset 0 0 0 1px currentColor;
+  font-weight: 700;
+}
+#categories button[aria-pressed="true"]::after,
+#submit:enabled::before {
+  content: "";
+  display: inline-block;
+  width: 0.8em;
+  height: 0.4em;
+  border: solid currentColor;
+  border-width: 0 0 1.7px 1.7px;
+  transform: rotate(-45deg);
+}
+#categories button[aria-pressed="true"]::after {
+  position: absolute;
+  right: 8px;
+  top: 8px;
+}
+#merchants {
+  gap: 8px;
+  margin: 0 -2px;
+  padding: 5px 2px 0;
+  border-top: 1px solid var(--line);
+  height: calc(var(--shop) + 8px);
+}
+#recent {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  gap: 7px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+#merchants:has(#merchant:focus, #merchant:not(:placeholder-shown)) #recent:empty {
+  display: none;
+}
+#recent:empty::before {
+  content: attr(data-hint);
+  padding-left: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+#recent button,
+#merchant {
+  flex: none;
+  min-height: var(--shop);
+  height: var(--shop);
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--soft);
+  box-shadow: none;
+  color: var(--ink);
+  font-weight: 550;
+}
+#recent button {
+  max-width: 150px;
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  outline-offset: -2px;
+}
+#merchant {
+  width: 66px;
+  min-width: 0;
+  background: transparent;
+  border: 1px dashed color-mix(in srgb, var(--muted) 60%, transparent);
+  padding: 0 8px;
+  font-size: 16px;
+}
+#merchant:lang(en) {
+  width: 104px;
+}
+#merchant::placeholder {
+  color: var(--muted);
+  opacity: 1;
+  font-size: 13px;
+  font-weight: 500;
+}
+#merchant:focus,
+#merchant:not(:placeholder-shown) {
+  flex: 1 0 40%;
+  border-style: solid;
+  background: var(--panel);
+}
+#merchant:focus {
+  border-color: var(--green);
+}
+#figures {
+  position: relative;
+  height: var(--figures);
+  gap: 6px;
+}
+#show-days,
+#currency {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex: none;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--muted);
+  padding: 0;
+  font-size: 14px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+#show-days::before {
+  content: "";
+  width: 13px;
+  height: 12px;
+  border: 1.5px solid currentColor;
+  border-radius: 3px;
+  background: linear-gradient(currentColor, currentColor) center 30% / 100% 1px no-repeat,
+    radial-gradient(circle, currentColor 1px, transparent 1px) 0 75% / 50% 4px repeat-x;
+}
+#show-days.past,
+#show-days[aria-expanded="true"],
+#amount.refund,
+#amount.yuan #currency {
+  color: var(--green);
+  font-weight: 700;
+}
+#mark {
+  flex: none;
+  min-height: 32px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--mint);
+  box-shadow: none;
+  color: var(--green);
+  font-size: 12px;
+  font-weight: 650;
+}
+#amount {
+  display: flex;
+  align-items: center;
+  margin-left: auto;
+  min-width: 0;
+  white-space: nowrap;
+  font-size: 36px;
+  font-weight: 650;
+  line-height: 1;
+  letter-spacing: -0.04em;
+}
+#amount.muted {
+  color: color-mix(in srgb, var(--muted) 78%, var(--paper));
+}
+/* The switch comes first, but the symbol belongs beside the digits. */
+#currency {
+  order: -2;
+  min-width: 32px;
+  padding-right: 9px;
+  font-size: 0;
+  font-weight: 500;
+  letter-spacing: normal;
+}
+#currency::before {
+  content: attr(data-unit) " ⇌";
+  font-size: 13px;
+}
+#amount.yuan #currency::before {
+  padding: 7px 9px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--gold) 27%, var(--paper));
+  color: var(--warn);
+}
+#amount.compact #currency::before {
+  content: "⇌";
+  padding-inline: 4px;
+}
+#amount::before,
+#sign {
+  position: relative;
+  top: 0.17em;
+  font-size: 0.62em;
+  letter-spacing: -0.02em;
+}
+#sign {
+  order: -1;
+}
+#amount::before {
+  content: attr(data-symbol);
+  margin-right: 0.12em;
+}
+#amount.yuan:lang(zh)::before {
+  order: 1;
+  margin: 0 0 0 0.12em;
+}
+#days {
+  position: absolute;
+  z-index: 1;
+  bottom: 100%;
+  left: 0;
+  width: 100%;
+  display: flex;
+  gap: 4px;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--panel);
+  box-shadow: 0 4px 16px #10211426;
+}
+#days button,
+#date-field {
+  flex: auto;
+  display: grid;
+  place-items: center;
+  min-height: 44px;
+  border: 0;
+  border-radius: 13px;
+  padding: 0 4px;
+  color: var(--ink);
+  background: var(--soft);
+  box-shadow: none;
+  font-size: 13px;
+}
+#date-field {
+  position: relative;
+}
+#date-field:focus-within {
+  outline: 2px solid var(--green);
+}
+#date {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  opacity: 0;
+}
+#keypad {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-rows: var(--key);
+  gap: 6px 7px;
+}
+#keypad button {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 0;
+  color: var(--ink);
+  background: var(--panel);
+  box-shadow: 0 1.5px 0 #1021140b;
+  font-size: 23px;
+  font-weight: 550;
+  line-height: 1;
+  letter-spacing: -0.45px;
+}
+#keypad #key-00,
+#keypad #key-back {
+  font-size: 20px;
+}
+#keypad button:active {
+  background: var(--mint);
+  transform: translateY(1px);
+  box-shadow: none;
+}
+#submit {
+  display: block;
+  margin-top: 9px;
+  width: 100%;
+  height: var(--submit);
+  padding: 0 6px;
+  border: 0;
+  border-radius: 16px;
+  background: var(--primary);
+  color: var(--on-primary);
+  box-shadow: 0 3px 9px #154e3917;
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.15;
+  word-break: break-all;
+}
+#submit:enabled::before {
+  margin-right: 9px;
+  vertical-align: 0.25em;
+}
+#submit:disabled {
+  background: var(--soft);
+  color: var(--muted);
+  font-weight: 500;
+  opacity: 1;
+  box-shadow: none;
+}
+#submit span {
+  white-space: nowrap;
+}
+#submit .merchant {
+  display: inline-block;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+}
+#submit span:last-child {
+  margin-left: 3px;
+  font-size: 1.05em;
+}
+#submit.long {
+  font-size: 12px;
+}
+#submit.long .merchant {
+  max-width: 25%;
+}
+#resume > button {
+  width: 100%;
+  margin-top: 8px;
+}
+#new-draft {
+  background: var(--soft);
+  color: var(--ink);
+}
+#append-draft {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+@media (min-height: 831px) {
+  #entry {
+    --tile: 57px;
+    --figures: 61px;
+    --key: 48px;
+    --submit: 51px;
+  }
+  #categories {
+    margin-block: 10px 8px;
+  }
+}
+@media (max-height: 790px) {
+  #entry {
+    --tile: 53px;
+    --art: 27px;
+    --figures: 55px;
+    --key: 45px;
+    --submit: 49px;
+  }
+  #categories button {
+    gap: 2px;
+  }
+  #keypad {
+    gap: 5px 7px;
+  }
+}
+@media (max-height: 720px) {
+  #entry {
+    --tile: 51px;
+    --tile-gap: 2px;
+    --shop: 33px;
+    --figures: 52px;
+    --key: 44px;
+  }
+  #categories {
+    margin: 6px -2px 4px;
+    column-gap: 2px;
+  }
+  #categories button {
+    gap: 1px;
+  }
+  #amount {
+    font-size: 32px;
+  }
+  #keypad {
+    gap: 4px 6px;
+  }
+  #submit {
+    margin-top: 7px;
+  }
+}
+@media (max-height: 654px) {
+  #entry {
+    --tile: 47px;
+    --art: 25px;
+    --tile-gap: 1px;
+    --shop: 32px;
+    --figures: 48px;
+  }
+  #categories {
+    margin-block: 4px;
+    column-gap: 1px;
+  }
+  #merchants {
+    height: 37px;
+    padding-top: 3px;
+  }
+  #amount {
+    font-size: 30px;
+  }
+  #keypad {
+    row-gap: 3px;
+  }
+  #submit {
+    margin-top: 5px;
+  }
+}
+@media (max-width: 374px) {
+  #categories button {
+    font-size: 11.5px;
+  }
+  #recent button {
+    padding: 0 10px;
+    font-size: 12px;
+  }
+  #show-days,
+  #currency::before,
+  #days button,
+  #date-field {
+    font-size: 12px;
+  }
+  #figures:has(#mark:not([hidden])) #show-days::before {
+    display: none;
+  }
+  #mark {
+    padding: 0 6px;
+  }
+  #keypad button {
+    border-radius: 12px;
+    font-size: 21px;
+  }
+  #submit {
+    font-size: 14px;
+  }
+}

@@ -1,0 +1,570 @@
+// The entry form with its drafts (design §10.1).
+
+import { isYuanDay, rateFor, rememberCurrency } from "./currency.js";
+import { $, action, element, hold, redraw } from "./dom.js";
+import {
+  amountOf,
+  convertDigits,
+  daysBefore,
+  digitsOf,
+  enteredAmount,
+  findMerchants,
+  groupDigits,
+  isSameMerchant,
+  isWithinLimit,
+  pressKey,
+  todayInTokyo,
+  toYen,
+  yen,
+  yuan,
+} from "./entry.js";
+import { icon } from "./icons.js";
+import { clearNews } from "./messages.js";
+import { app, categoryOf, isInYuan, nameOfAnyDay, nameOfCategory, nameOfDay, page } from "./page.js";
+import { isSame } from "./pending.js";
+import { t } from "./text.js";
+
+const emptyDraft = () => ({
+  digits: "",
+  separator: "", // an invalid physical key, until erased
+  isYuan: isYuanDay(),
+  isRefund: false,
+  merchant: "",
+  typed: "", // as the merchant; one picked from the row differs
+  categoryId: null,
+  chosenFrom: null, // {epoch, name}: the ledger with that category, and its name
+  spentOn: null, // only an empty form follows today across midnight
+  startedAt: null,
+  sample: null,
+  corrects: null, // the entry it stands for, which waits until this one is kept
+  mark: null, // what the form holds, unless the member started it there
+  needsChoice: false, // the next digit could belong to a different entry
+  edited: false, // a prefilled draft has changes that would be lost
+  showsRest: false, // the category panel shows the less used ones
+});
+
+export let draft = emptyDraft();
+
+// Whether nothing is in it, although something may have been.
+export const isBlank = ({ digits, separator, categoryId, merchant, spentOn, mark }) =>
+  digits === "" && !separator && categoryId === null && merchant === "" && mark === null &&
+  (spentOn === null || spentOn === todayInTokyo());
+
+// Drafts that made room for another entry.
+let shelved = [];
+export const drafts = () => [draft, ...shelved];
+
+// Entries that are being corrected are in the form instead.
+export const isInForm = (entry) =>
+  drafts().some(({ corrects }) => corrects !== null && isSame(corrects, entry));
+
+// Milliseconds that go on across a reload.
+export const clock = () => performance.timeOrigin + performance.now();
+
+// ---------------------------------------------------------------- drawing
+
+// In a ledger restored since, the same ID may name another category.
+function checkCategory(held) {
+  const { categoryId, chosenFrom } = held;
+
+  if (categoryId === null || page.ledger === null || page.ledger.epoch === chosenFrom.epoch) {
+    return;
+  }
+
+  if (nameOfCategory(categoryId) === chosenFrom.name) {
+    held.chosenFrom = { epoch: page.ledger.epoch, name: chosenFrom.name };
+  } else {
+    held.categoryId = null;
+  }
+}
+
+// The merchants on offer. They change only when another category is chosen or
+// something else is typed: news of the other member's entries must not move them
+// under a finger.
+let offered = { key: "", names: [] };
+
+// What the entry will come to in yen, or null while the rate is not known.
+function yenOf(amount, spentOn) {
+  if (!draft.isYuan || amount === 0) {
+    return amount;
+  }
+
+  const rate = rateFor(spentOn, renderDraft);
+  return rate === null ? null : toYen(amount, rate);
+}
+
+// What the record button says of the amount.
+function describeAmount(amount, inYen) {
+  if (!draft.isYuan) return yen(amount);
+  return inYen === null ? yuan(amount) : `${yuan(amount)} ≈ ${yen(inYen)}`;
+}
+
+// Measure both at full size in the same layout, after the date has taken its space.
+function fitForm() {
+  const amount = $("amount");
+  const submit = $("submit");
+  amount.style.fontSize = "";
+  amount.classList.remove("compact");
+  submit.classList.remove("long");
+
+  const isLong = submit.scrollHeight > submit.clientHeight;
+  const compact = amount.scrollWidth > amount.clientWidth;
+  if (compact) amount.classList.add("compact");
+  if (compact && amount.scrollWidth > amount.clientWidth) {
+    const fixed = $("currency").offsetWidth;
+    const size = parseFloat(getComputedStyle(amount).fontSize);
+    const scale = (amount.clientWidth - fixed - 1) / (amount.scrollWidth - fixed);
+    amount.style.fontSize = `${Math.floor(size * scale)}px`;
+  }
+  submit.classList.toggle("long", isLong);
+}
+
+function renderAmount(amount) {
+  const { digits, separator, isYuan, isRefund, mark } = draft;
+  $("show-entry").textContent = isBlank(draft)
+    ? t.list.newEntry
+    : t.nav.resume(amount ? (isYuan ? yuan(amount) : yen(amount)) : null);
+
+  const display = $("amount");
+  const symbol = isYuan ? t.yuanSign : "¥";
+  if (display.dataset.symbol !== symbol) {
+    display.dataset.symbol = symbol;
+    display.classList.toggle("yuan", isYuan);
+    const currency = $("currency");
+    currency.textContent = symbol;
+    currency.dataset.unit = isYuan ? t.form.yuanLabel : t.form.yenLabel;
+    currency.setAttribute("aria-label", isYuan ? t.form.yuan : t.form.yen);
+    $("key-00").textContent = isYuan ? "." : "00";
+    $("key-00").setAttribute("aria-label", isYuan ? t.form.point : "00");
+  }
+
+  $("sign").textContent = isRefund ? "−" : "";
+  display.classList.toggle("refund", isRefund);
+  display.classList.toggle("muted", amount === 0);
+  const value = groupDigits(digits) + separator;
+  if ($("digits").textContent !== value) $("digits").textContent = value;
+
+  const marker = $("mark");
+  const label = mark === null ? "" : `${mark} ✕`;
+  if (marker.textContent !== label) {
+    marker.hidden = mark === null;
+    marker.textContent = label;
+    if (mark === null) marker.removeAttribute("aria-label");
+    else marker.setAttribute("aria-label", t.form.mark(mark));
+  }
+}
+
+function setPressed(button, pressed) {
+  const value = String(pressed);
+  if (button.getAttribute("aria-pressed") !== value) button.setAttribute("aria-pressed", value);
+}
+
+function renderDate(spentOn, today) {
+  const firstDay = `${page.ledger?.startMonth ?? today.slice(0, 7)}-01`;
+  const label = `${nameOfDay(spentOn, today)} ▾`;
+  const show = $("show-days");
+  const date = $("date");
+  if (show.textContent !== label) show.textContent = label;
+  show.classList.toggle("past", spentOn !== today);
+  if (date.min !== firstDay) date.min = firstDay;
+  if (date.max !== today) date.max = today;
+  if (date.value !== spentOn) date.value = spentOn;
+
+  $("days").querySelectorAll("button").forEach((button, i) => {
+    const day = daysBefore(today, i);
+    button.disabled = day < firstDay;
+    setPressed(button, day === spentOn);
+  });
+}
+
+// The button says what it records, or what is still missing.
+function renderSubmit(category, amount, spentOn, today) {
+  const inYen = yenOf(amount, spentOn);
+  const missing = [
+    amount === 0 && t.form.noAmount,
+    inYen !== null && !isWithinLimit(inYen) && t.form.tooMuch,
+    category === null && t.form.noCategory,
+  ].filter(Boolean);
+  $("submit").disabled = draft.separator !== "" || missing.length > 0;
+
+  if (draft.separator !== "") {
+    $("submit").textContent = t.form.eraseSeparator;
+  } else if (missing.length > 0) {
+    $("submit").textContent = t.form.missing(missing);
+  } else {
+    const merchant = draft.merchant.trim();
+    $("submit").replaceChildren(
+      ...(spentOn === today ? [] : [element("span", "past", nameOfAnyDay(spentOn, today)), " "]),
+      `${t.form.record(`${category.icon} ${category.name}`)} `,
+      ...(merchant === "" ? [] : [element("span", "merchant", merchant), " "]),
+      element("span", "", describeAmount(amount, inYen)),
+    );
+  }
+}
+
+export function renderDraft() {
+  const category = categoryOf(draft.categoryId) ?? null;
+  const amount = amountOf(draft);
+  const today = todayInTokyo();
+  const spentOn = draft.spentOn ?? today;
+  renderMerchants(category);
+  renderChoices(category);
+  renderAmount(amount);
+  renderDate(spentOn, today);
+  renderSubmit(category, amount, spentOn, today);
+
+  const inactive = page.ledger?.status !== "active";
+  const locked = page.isBusy || page.isStuck;
+  $("show-budget").disabled = page.ledger === null || page.ledger.status === "uninitialized";
+  $("show-search").hidden = inactive;
+  $("timings-clear").disabled = locked;
+  $("entry").disabled = locked || inactive;
+  // A waiting entry can be opened before the ledger read finishes.
+  const correct = $("correct-waiting");
+  if (correct) correct.hidden = inactive;
+  fitForm();
+}
+
+const kPlaces = 12;
+let choices = [];
+
+// Keep the buttons in place during entry. Otherwise a recently popular
+// category from the overflow can borrow the last visible slot.
+export function updateChoices({ categories, byUse, lately } = {}) {
+  if (!byUse) {
+    choices = [];
+    return;
+  }
+  const byId = new Map(categories.map((category) => [category.id, category]));
+  const keepOrder = !isBlank(draft) || draft.showsRest;
+  if (keepOrder && choices.length === byId.size && choices.every(({ id }) => byId.has(id))) {
+    choices = choices.map(({ id }) => byId.get(id)); // keep the order, not stale names
+  } else {
+    choices = byUse.map((id) => byId.get(id));
+    const last = kPlaces - 2;
+    const index = choices.findIndex(({ id }, i) => i > last && lately.includes(id));
+    if (index !== -1) {
+      const [lent] = choices.splice(index, 1);
+      choices.splice(last, 0, lent);
+    }
+  }
+  drafts().forEach(checkCategory);
+}
+
+const kMore = { id: "", icon: "⋯", name: t.form.more };
+const kBack = { id: "", icon: "↩", name: t.form.back };
+const kManage = { id: "", icon: "⚙️", name: t.form.manage };
+
+function fillPlace(button, { id, icon: symbol, name }) {
+  if (button.dataset.id !== String(id)) button.dataset.id = id;
+  if (button.textContent !== `${symbol}${name}`) {
+    button.replaceChildren(icon(symbol), element("span", "name", name));
+  }
+}
+
+function makePlace(category, onTap) {
+  const button = action("", onTap);
+  fillPlace(button, category);
+  return button;
+}
+
+function renderMerchants(category) {
+  const recent = $("recent");
+  const key = JSON.stringify([page.ledger?.epoch, draft.categoryId, draft.typed]);
+
+  if (offered.key !== key) {
+    offered = { key, names: findMerchants(page.merchants, draft) };
+    recent.scrollLeft = 0; // the latest ones first, even if the names are the same
+    redraw("recent", offered.names, () =>
+      offered.names.map((name) =>
+        action(name, () => {
+          hold(recent);
+          choose(draft.merchant === name ? { merchant: "", typed: "" } : { merchant: name });
+        }),
+      ),
+    );
+  }
+
+  // A merchant already marked in the row need not also be in the field.
+  const field = $("merchant");
+  const marked = offered.names.includes(draft.merchant) && document.activeElement !== field;
+  const written = marked ? "" : draft.merchant;
+  const hint = category === null && !written ? t.form.recentHint : "";
+  if (recent.dataset.hint !== hint) recent.dataset.hint = hint;
+  if (field.value !== written) field.value = written;
+  for (const button of recent.children) {
+    setPressed(button, button.textContent === draft.merchant);
+  }
+}
+
+// A fixed number of places, so that the buttons below never move. The last one
+// leads to the rest and back, and shows a chosen one of the rest.
+function renderChoices(selected) {
+  if (choices.length === 0) {
+    redraw("categories"); // not read yet
+    return;
+  }
+
+  const isRest = draft.showsRest;
+  const shown = isRest ? choices.slice(kPlaces - 1) : choices.slice(0, kPlaces - 1);
+  $("categories").classList.toggle("rest", isRest);
+  redraw("categories", [shown, isRest], () => [
+    ...shown.map((category) => makePlace(category, () => chooseCategory(category.id))),
+    ...(isRest ? [makePlace(kManage, () => app.manageCategories())] : []),
+    makePlace(kMore, () => change({ showsRest: !draft.showsRest })),
+  ]);
+  const isAside = selected !== null && !shown.includes(selected);
+  fillPlace($("categories").lastElementChild, isRest ? kBack : isAside ? selected : kMore);
+  for (const button of $("categories").children) {
+    setPressed(button, Number(button.dataset.id) === selected?.id);
+  }
+}
+
+// Another draft has just come into the form, maybe one that is complete: the
+// second half of a double tap must not record or change it.
+const holdForm = () => hold($("entry"));
+
+// ---------------------------------------------------------------- drafts
+
+// Ends the entry in the form: a draft that made room comes back.
+export function leaveDraft() {
+  if (shelved.length === 0) {
+    draft = emptyDraft();
+    return;
+  }
+
+  holdForm();
+  const back = shelved.pop();
+  // Without a word it would look like the one just recorded.
+  const mark = back.mark ?? t.form.unfinished;
+  const needsChoice = mark === t.form.unfinished && !back.isRefund && back.digits !== "";
+  draft = { ...back, mark, needsChoice };
+}
+
+// Ends the drafts that have not been kept yet, clock included.
+export function dropDrafts() {
+  shelved = shelved.filter(({ sample }) => sample !== null);
+
+  if (draft.sample === null) {
+    leaveDraft();
+    renderDraft();
+  }
+}
+
+// Tapping the same reminder or refund again must not reset a partly entered amount.
+export function fillForm(mark, fields) {
+  const sameKind = draft.mark === mark && draft.corrects === null;
+  if (sameKind && draft.sourceId === fields.sourceId && draft.chosenFrom?.epoch === page.ledger?.epoch) {
+    app.showForm();
+    return;
+  }
+  if (!isBlank(draft) && (!sameKind || draft.edited)) {
+    shelved.push(draft);
+  }
+
+  const { merchant, categoryId } = fields;
+  draft = {
+    ...emptyDraft(),
+    spentOn: todayInTokyo(),
+    typed: merchant, // it stays when the category is corrected
+    chosenFrom: { epoch: page.ledger?.epoch, name: nameOfCategory(categoryId) },
+    startedAt: clock(),
+    mark,
+    ...fields,
+  };
+  checkCategory(draft);
+  app.showForm();
+}
+
+// A refund is an entry of its own, booked today and not on the day of the
+// expense (P4, design §8.1). It starts as a refund of the whole amount.
+export function startRefund(expense) {
+  const { merchant, categoryId } = expense;
+  const isYuan = isInYuan(expense);
+  clearNews();
+  fillForm(t.form.refund, {
+    sourceId: expense.id,
+    digits: digitsOf(enteredAmount(expense), isYuan),
+    isYuan,
+    isRefund: true,
+    merchant: merchant ?? "",
+    categoryId,
+  });
+}
+
+// ---------------------------------------------------------------- taps and keys
+
+export function change(fields) {
+  const edited = draft.edited || (draft.mark !== null &&
+    ["digits", "isYuan", "categoryId", "merchant", "spentOn", "separator"].some(
+      (key) => key in fields && fields[key] !== draft[key],
+    ));
+  draft = { ...draft, ...fields, edited };
+  draft.spentOn = isBlank(draft) ? null : draft.spentOn ?? todayInTokyo();
+  renderDraft();
+}
+
+// For a page that has stayed open since the day before.
+export function forgetYuan() {
+  if (draft.isYuan && draft.digits === "" && draft.mark === null && !isYuanDay()) {
+    change({ isYuan: false });
+  }
+}
+
+// Choosing a category or a merchant is part of the entry like the amount is, so
+// whichever comes first starts the clock.
+function choose(fields) {
+  clearNews();
+  change({ ...fields, startedAt: draft.startedAt ?? clock() });
+}
+
+function chooseCategory(categoryId) {
+  // A merchant picked from the row of another category goes with it.
+  const isOther =
+    categoryId !== draft.categoryId &&
+    draft.typed === "" &&
+    !page.merchants.some((known) => known.categoryId === categoryId && isSameMerchant(known.name, draft.merchant));
+  const chosenFrom = { epoch: page.ledger.epoch, name: nameOfCategory(categoryId) };
+  choose({ categoryId, chosenFrom, showsRest: false, ...(isOther && { merchant: "" }) });
+}
+
+const canType = () => !$("entry").disabled && !$("entry").closest("[inert], [hidden]");
+
+// A returned amount may be ready to record as it stands. Only a key that
+// could extend it needs a decision; Escape leaves even that key unapplied.
+function askToResume(key) {
+  const held = draft;
+  const startedAt = clock();
+  const dialog = $("resume");
+  const number = groupDigits(held.digits);
+  $("resume-title").textContent = t.form.resume(held.isYuan ? t.yuan(number) : `¥${number}`);
+
+  function answer(isNew) {
+    dialog.close();
+    if (draft !== held || !canType()) {
+      return;
+    }
+    if (isNew) {
+      shelved.push(held);
+      draft = { ...emptyDraft(), startedAt };
+    } else {
+      draft.needsChoice = false;
+    }
+    press(key);
+  }
+
+  $("append-draft").onclick = () => answer(false);
+  $("new-draft").onclick = () => answer(true);
+  dialog.showModal();
+  dialog.querySelectorAll("button").forEach(hold);
+}
+
+function press(key) {
+  if (!canType()) {
+    return;
+  }
+
+  forgetYuan();
+  // Ignoring a physical comma would turn 1,50 into 150. Stop taking digits
+  // until the member erases the separator instead of guessing its meaning.
+  if (draft.separator !== "") {
+    if (key === "back") {
+      change({ separator: "" });
+    }
+    return;
+  }
+  if (key === "," || key === ".") {
+    clearNews();
+    change({ separator: key });
+    return;
+  }
+  if (draft.needsChoice && draft.digits !== "" && key !== "back") {
+    askToResume(key);
+    return;
+  }
+  const digits = pressKey(draft.digits, key, draft.isYuan);
+  // Erasing a wrong amount does not stop the clock: correcting is part of the
+  // entry.
+  const startedAt = draft.startedAt ?? (digits === "" ? null : clock());
+
+  if (digits !== "") {
+    clearNews();
+  }
+
+  change({ digits, startedAt, needsChoice: false });
+}
+
+for (const key of ["1", "2", "3", "4", "5", "6", "7", "8", "9", "00", "0", "back"]) {
+  const button = action(key === "back" ? "⌫" : key, () => press(key));
+  button.id = `key-${key}`;
+  if (key === "back") {
+    button.setAttribute("aria-label", t.form.erase);
+  }
+  $("keypad").append(button);
+}
+
+$("currency").addEventListener("click", () => {
+  hold($("currency"));
+  const isYuan = !draft.isYuan;
+  rememberCurrency(isYuan);
+  change({ isYuan, digits: convertDigits(draft.digits, isYuan) });
+});
+$("merchant").addEventListener("input", (event) => {
+  change({ merchant: event.target.value, typed: event.target.value });
+});
+$("merchant").addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.isComposing) {
+    event.target.blur();
+  }
+});
+// The days cover the merchants while they are on show.
+function showDays(isShown) {
+  if ($("days").hidden === isShown) {
+    hold($(isShown ? "show-days" : "merchants"));
+    $("days").hidden = !isShown;
+    $("show-days").setAttribute("aria-expanded", String(isShown));
+  }
+}
+
+function chooseDay(day) {
+  showDays(false);
+  change({ spentOn: day === "" || day === todayInTokyo() ? null : day });
+}
+
+$("days").prepend(
+  ...t.days.map((name, i) => action(name, () => chooseDay(daysBefore(todayInTokyo(), i)))),
+);
+$("show-days").addEventListener("click", () => showDays($("days").hidden));
+document.addEventListener("pointerdown", (event) => {
+  if (!$("figures").contains(event.target)) {
+    showDays(false);
+  }
+});
+$("date").addEventListener("change", (event) => chooseDay(event.target.value));
+$("date").addEventListener("click", (event) => {
+  try {
+    event.target.showPicker();
+  } catch {
+    // Without showPicker the control opens by itself.
+  }
+});
+
+// A physical keyboard types into the amount unless a field has the focus.
+document.addEventListener("keydown", (event) => {
+  const isElsewhere = document.querySelector("dialog[open]") !== null || event.target instanceof HTMLInputElement;
+
+  if (isElsewhere || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) {
+    return;
+  }
+
+  const key = event.key.normalize("NFKC");
+  if (key === "." && draft.isYuan && !draft.digits.includes(".")) {
+    press("00");
+  } else if (/^[0-9.,]$/.test(key)) {
+    press(key);
+  } else if (key === "Backspace") {
+    press("back");
+  }
+});
+
+window.addEventListener("resize", fitForm);
