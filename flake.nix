@@ -1,0 +1,39 @@
+{
+  description = "Nest: a household budget ledger for two";
+
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+
+  outputs = {
+    self,
+    nixpkgs,
+  }: let
+    systems = ["x86_64-linux" "aarch64-linux"];
+    forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+  in {
+    packages = forAllSystems (pkgs: rec {
+      nest = pkgs.callPackage ./nix/package.nix {};
+      default = nest;
+    });
+
+    checks = forAllSystems (pkgs: {
+      # The package runs ctest in its checkPhase.
+      nest = self.packages.${pkgs.stdenv.hostPlatform.system}.nest;
+    });
+
+    devShells = forAllSystems (pkgs: {
+      default = pkgs.mkShell {
+        inputsFrom = [self.packages.${pkgs.stdenv.hostPlatform.system}.nest];
+        packages = [
+          pkgs.clang-tools
+          pkgs.sqlite-interactive
+        ];
+      };
+    });
+
+    overlays.default = final: _prev: {
+      nest = final.callPackage ./nix/package.nix {};
+    };
+
+    formatter = forAllSystems (pkgs: pkgs.alejandra);
+  };
+}

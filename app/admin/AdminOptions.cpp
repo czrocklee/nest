@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Nest Contributors
+
+#include "AdminOptions.h"
+
+#include <nest/Calendar.h>
+#include <nest/LedgerStore.h>
+
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <format>
+#include <map>
+#include <optional>
+#include <system_error>
+
+namespace nest::admin
+{
+  namespace
+  {
+    constexpr auto kRequiredFlags = std::to_array<std::string_view>({"--db", "--start-month", "--budget", "--actor"});
+
+    std::optional<std::int64_t> parseInteger(std::string_view const text)
+    {
+      std::int64_t value = 0;
+      auto const [end, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
+
+      if (ec != std::errc{} || end != text.data() + text.size())
+      {
+        return std::nullopt;
+      }
+
+      return value;
+    }
+  } // namespace
+
+  Result<SetupOptions> parseAdminOptions(std::span<char const* const> const arguments)
+  {
+    auto values = std::map<std::string_view, std::string_view>{};
+    auto optCommand = std::optional<std::string_view>{};
+
+    for (std::size_t i = 1; i < arguments.size(); ++i)
+    {
+      auto const token = std::string_view{arguments[i]};
+
+      if (!token.starts_with("--"))
+      {
+        if (optCommand)
+        {
+          return makeError(Error::Code::InvalidInput, std::format("unexpected argument '{}'", token));
+        }
+
+        optCommand = token;
+        continue;
+      }
+
+      if (token != "--time-zone" && !std::ranges::contains(kRequiredFlags, token))
+      {
+        return makeError(Error::Code::InvalidInput, std::format("unknown option {}", token));
+      }
+
+      if (values.contains(token))
+      {
+        return makeError(Error::Code::InvalidInput, std::format("option {} given more than once", token));
+      }
+
+      if (i + 1 >= arguments.size())
+      {
+        return makeError(Error::Code::InvalidInput, std::format("{} requires a value", token));
+      }
+
+      auto const value = std::string_view{arguments[++i]};
+
+      // "--actor --budget 1" means --actor is missing its value; never take
+      // the next option as the value.
+      if (value.empty() || value.starts_with("--"))
+      {
+        return makeError(Error::Code::InvalidInput, std::format("{} requires a value", token));
+      }
+
+      values[token] = value;
+    }
+
+    if (optCommand != "setup")
+    {
+      return makeError(Error::Code::InvalidInput, "the only command is 'setup'");
+    }
+
+    for (auto const flag : kRequiredFlags)
+    {
+      if (!values.contains(flag))
+      {
+        return makeError(Error::Code::InvalidInput, std::format("{} is required", flag));
+      }
+    }
+
+    auto options = SetupOptions{.databasePath = values["--db"], .actor = std::string{values["--actor"]}};
+
+    if (values.contains("--time-zone"))
+    {
+      options.timeZone = values["--time-zone"];
+    }
+
+    auto const optStartMonth = parseMonth(values["--start-month"]);
+
+    if (!optStartMonth)
+    {
+      return makeError(Error::Code::InvalidInput, "--start-month must be YYYY-MM");
+    }
+
+    options.startMonth = *optStartMonth;
+    auto const optBudget = parseInteger(values["--budget"]);
+
+    if (!optBudget || *optBudget < 0 || *optBudget > kMaxMonthlyBudget)
+    {
+      return makeError(
+        Error::Code::InvalidInput, std::format("--budget must be an integer between 0 and {}", kMaxMonthlyBudget));
+    }
+
+    options.initialBudget = *optBudget;
+    return options;
+  }
+
+  std::string_view adminUsage() noexcept
+  {
+    return "usage: nest-admin --db PATH [--time-zone NAME] setup --start-month YYYY-MM --budget YEN --actor EMAIL\n";
+  }
+} // namespace nest::admin

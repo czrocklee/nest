@@ -1,0 +1,55 @@
+cmake_minimum_required(VERSION 3.28)
+project(nest VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 26)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+option(NEST_BUILD_TESTS "Build and register the CTest suites" ON)
+
+include(GNUInstallDirs)
+
+find_package(OpenSSL REQUIRED)
+find_package(SQLiteCpp CONFIG REQUIRED)
+find_package(glaze CONFIG REQUIRED)
+
+add_compile_options(-Wall -Wextra -Wpedantic -Werror=return-type)
+
+add_library(nest_core STATIC
+  lib/Calendar.cpp
+  lib/Database.cpp
+  lib/Error.cpp
+  lib/LedgerStore.cpp
+  lib/Migration.cpp
+  lib/SqliteError.cpp
+  lib/Uuid.cpp
+)
+target_include_directories(nest_core PUBLIC include)
+target_link_libraries(nest_core PUBLIC SQLiteCpp PRIVATE glaze::glaze OpenSSL::Crypto)
+
+add_library(nest_admin_options STATIC app/admin/AdminOptions.cpp)
+target_link_libraries(nest_admin_options PUBLIC nest_core)
+
+add_executable(nest-admin app/admin/main.cpp)
+target_link_libraries(nest-admin PRIVATE nest_admin_options)
+
+install(TARGETS nest-admin RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+
+if(NEST_BUILD_TESTS)
+  find_package(Catch2 3 CONFIG REQUIRED)
+  enable_testing()
+
+  add_executable(nest-tests
+    test/AdminOptionsTest.cpp
+    test/CalendarTest.cpp
+    test/LedgerStoreTest.cpp
+    test/MigrationTest.cpp
+  )
+  target_link_libraries(nest-tests
+    PRIVATE nest_admin_options Catch2::Catch2WithMain
+  )
+
+  include(Catch)
+  catch_discover_tests(nest-tests)
+endif()
