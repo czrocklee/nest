@@ -8,7 +8,13 @@
     nixpkgs,
   }: let
     systems = ["x86_64-linux" "aarch64-linux"];
-    forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+    pkgsFor = system:
+      import nixpkgs {
+        inherit system;
+        # The package ships the app icons under the bundled-distribution license.
+        config.allowUnfreePackages = ["nest"];
+      };
+    forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f (pkgsFor system));
   in {
     packages = forAllSystems (pkgs: rec {
       nest = pkgs.callPackage ./nix/package.nix {};

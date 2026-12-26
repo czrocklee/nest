@@ -25,6 +25,8 @@ in
       root = ../.;
       fileset = lib.fileset.unions [
         ../CMakeLists.txt
+        ../LICENSE
+        ../asset/brand/LICENSE.txt
         ../include
         ../lib
         ../app
@@ -59,7 +61,7 @@ in
 
     meta = {
       description = "Household budget ledger for two";
-      license = lib.licenses.mit;
+      license = [lib.licenses.mit lib.licenses.unfreeRedistributable];
       platforms = lib.platforms.linux;
       mainProgram = "nest-server";
     };

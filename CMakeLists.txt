@@ -84,6 +84,8 @@ target_link_libraries(nest-admin PRIVATE nest_admin_options)
 
 install(TARGETS nest-server nest-admin RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(DIRECTORY web/ DESTINATION ${CMAKE_INSTALL_DATADIR}/nest/web)
+install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/nest)
+install(FILES asset/brand/LICENSE.txt DESTINATION ${CMAKE_INSTALL_DATADIR}/nest/asset/brand)
 
 if(NEST_BUILD_TESTS)
   find_package(Catch2 3 CONFIG REQUIRED)

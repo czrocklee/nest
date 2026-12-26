@@ -577,6 +577,7 @@ nest/                    # github.com/czrocklee/nest (public)
 ├── app/server/          # nest-server: HTTP API, static files, health listener
 ├── app/admin/           # nest-admin: setup (test seed); restore-epoch (M3)
 ├── app/backup/          # nest-backup (M3): Online Backup + integrity check + manifest + status file
+├── asset/brand/         # wordmarks, banners and the license that also covers the web app icons
 ├── web/                 # the page, served as it is
 ├── nix/                 # package.nix, module.nix
 ├── test/                # C++ unit tests, integration/ (real binaries), web/ (Node), browser/ (Firefox)

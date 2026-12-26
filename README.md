@@ -75,4 +75,8 @@ The module gives each instance its own system user, state directory and hardened
 
 ## License
 
-MIT
+The [MIT License](LICENSE) covers Nest's code and documentation, with one exception: the [brand artwork and design notes](asset/brand/README.md) and the app icons (`web/icon.svg` and `web/icon-*.png`) belong to YANG LI and are not licensed under MIT.
+
+The [brand asset license](asset/brand/LICENSE.txt) lets you serve the unmodified assets with Nest and redistribute them with Nest or a derivative. Include that notice with any distribution containing them. Modifying the assets or reusing them separately requires written permission.
+
+The Nix package lists both licenses because it ships the icons. The flake allows `nest` in its own package set. If you use the overlay with a separate Nixpkgs instance, add `"nest"` to its `config.allowUnfreePackages`.
