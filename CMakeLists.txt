@@ -13,6 +13,13 @@ include(GNUInstallDirs)
 find_package(OpenSSL REQUIRED)
 find_package(SQLiteCpp CONFIG REQUIRED)
 find_package(glaze CONFIG REQUIRED)
+find_package(httplib CONFIG REQUIRED)
+
+# With NON_BLOCKING_GETADDRINFO, glibc can finish a slow lookup after
+# httplib has returned and write into a dead stack frame.
+get_target_property(httplib_definitions httplib::httplib INTERFACE_COMPILE_DEFINITIONS)
+list(FILTER httplib_definitions EXCLUDE REGEX "NON_BLOCKING_GETADDRINFO")
+set_target_properties(httplib::httplib PROPERTIES INTERFACE_COMPILE_DEFINITIONS "${httplib_definitions}")
 
 add_compile_options(-Wall -Wextra -Wpedantic -Werror=return-type)
 
@@ -27,6 +34,9 @@ add_library(nest_core STATIC
 )
 target_include_directories(nest_core PUBLIC include)
 target_link_libraries(nest_core PUBLIC SQLiteCpp PRIVATE glaze::glaze OpenSSL::Crypto)
+
+add_library(nest_rates STATIC lib/ExchangeRate.cpp)
+target_link_libraries(nest_rates PUBLIC nest_core PRIVATE glaze::glaze httplib::httplib)
 
 add_library(nest_admin_options STATIC app/admin/AdminOptions.cpp)
 target_link_libraries(nest_admin_options PUBLIC nest_core)
@@ -43,11 +53,12 @@ if(NEST_BUILD_TESTS)
   add_executable(nest-tests
     test/AdminOptionsTest.cpp
     test/CalendarTest.cpp
+    test/ExchangeRateTest.cpp
     test/LedgerStoreTest.cpp
     test/MigrationTest.cpp
   )
   target_link_libraries(nest-tests
-    PRIVATE nest_admin_options Catch2::Catch2WithMain
+    PRIVATE nest_rates nest_admin_options Catch2::Catch2WithMain
   )
 
   include(Catch)
