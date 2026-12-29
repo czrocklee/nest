@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { send } from "./gateway.mjs";
+import { get, send } from "./gateway.mjs";
 import { sleep, start } from "./harness.mjs";
 
 // Puts an entry into the ledger that the page has not seen.
@@ -244,8 +244,8 @@ test("the spending opens from the category to its merchants, and the smaller one
   await page.look();
   await page.comeBack();
   await page.shows("hero-spent", "已花 ¥9,800");
-  const top = ["🍜 外食 4笔 ¥7,700", "🚃 交通 1笔 ¥600", "🏫 学校 1笔 ¥500", "🏥 医疗 1笔 ¥400", "👕 衣物 1笔 ¥300"];
-  assert.deepEqual(await page.spending(), [...top, "其余 2 类 2笔 ¥300"]);
+  const top = ["🍜 外食 4 笔 ¥7,700", "🚃 交通 1 笔 ¥600", "🏫 学校 1 笔 ¥500", "🏥 医疗 1 笔 ¥400", "👕 衣物 1 笔 ¥300"];
+  assert.deepEqual(await page.spending(), [...top, "其余 2 类 2 笔 ¥300"]);
 
   const widths = await page.run(() =>
     [...document.querySelectorAll("#spending .bar span")]
@@ -259,24 +259,24 @@ test("the spending opens from the category to its merchants, and the smaller one
   await page.tap("#spending summary", "外食");
   await page.tap("#spending summary", "其余 2 类");
   const open = (count, without) => [
-    `🍜 外食 ${count}笔 ¥7,${without}`,
-    "A 3笔 ¥7,000",
+    `🍜 外食 ${count} 笔 ¥7,${without}`,
+    "A 3 笔 ¥7,000",
     ...top.slice(1),
-    "其余 2 类 2笔 ¥300",
-    "🎡 玩乐 1笔 ¥200",
-    "🧳 旅行 1笔 ¥100",
+    "其余 2 类 2 笔 ¥300",
+    "🎡 玩乐 1 笔 ¥200",
+    "🧳 旅行 1 笔 ¥100",
   ];
-  assert.deepEqual(await page.spending(), open(4, "700").toSpliced(2, 0, "没填商家 1笔 ¥700"));
+  assert.deepEqual(await page.spending(), open(4, "700").toSpliced(2, 0, "没填商家 1 笔 ¥700"));
 
   put(app, "外食", null, 100); // what is open stays open
   await page.comeBack();
   await page.shows("hero-spent", "已花 ¥9,900");
-  assert.deepEqual(await page.spending(), open(5, "800").toSpliced(2, 0, "没填商家 2笔 ¥800"));
+  assert.deepEqual(await page.spending(), open(5, "800").toSpliced(2, 0, "没填商家 2 笔 ¥800"));
 });
 
 test("a past month shows what it came to, and the header the balance of today", async (t) => {
   const { app, page } = await start(t);
-  put(app, "旅行", "JR", 30000, `${app.lastMonth}-05`);
+  put(app, "旅行", "Rail", 30000, `${app.lastMonth}-05`);
   put(app, "外食", null, 1000);
   await page.look();
   await page.comeBack();
@@ -294,7 +294,7 @@ test("a past month shows what it came to, and the header the balance of today", 
     已花: "−¥30,000",
     [`${last}末结余（已转入${next}）`]: "¥170,000",
   });
-  assert.deepEqual(await page.spending(), ["🧳 旅行 1笔 ¥30,000"]);
+  assert.deepEqual(await page.spending(), ["🧳 旅行 1 笔 ¥30,000"]);
   assert.equal(await page.isVisible("show-budget"), false);
   assert.equal(await page.isVisible("show-adjustment"), false);
   assert.equal(await page.text("remaining"), "剩余 ¥269,000");
@@ -304,7 +304,7 @@ test("a past month shows what it came to, and the header the balance of today", 
   await page.shows("hero-spent", "已花 ¥1,000");
   await page.shows("hero-label", `${next}剩余`);
   await page.shows("hero-amount", "¥269,000");
-  assert.deepEqual(await page.spending(), ["🍜 外食 1笔 ¥1,000"]);
+  assert.deepEqual(await page.spending(), ["🍜 外食 1 笔 ¥1,000"]);
   assert.equal(await page.isVisible("this-month"), false);
   await page.openBudget();
 });
@@ -383,6 +383,41 @@ test("the trend lists the month tapped and shows it beside its budget", async (t
   assert.equal(await place(), before);
 });
 
+test("trend labels use the replacement ledger's currency even when the amounts are unchanged", async (t) => {
+  const { app, page } = await start(t);
+  await page.look();
+  const label = () => page.run(() => document.querySelector("#months button").ariaLabel);
+  assert.match(await label(), /花了 ¥0，预算 ¥100,000/);
+
+  app.replaceLedger("USD");
+  await page.comeBack();
+  await page.shows("trend-budget", "$1,000.00");
+  assert.match(await label(), /花了 \$0\.00，预算 \$1,000\.00/);
+});
+
+for (const list of ["expenses", "bills"]) {
+  test(`a replacement midway through reading ${list} is detected even when the totals still agree`, async (t) => {
+    const { app, page, gateway } = await start(t, { isOpen: false });
+    app.record(1234);
+    await page.open();
+    const late = gateway.hold(get(`/api/${list}`));
+    await page.comeBack();
+    await late.arrived;
+    await gateway.idle(); // all the other lists came from the yen ledger
+    app.replaceLedger("USD");
+    app.sql("UPDATE expense SET currency = 'USD', merchant = 'Shop'");
+    app.sql("INSERT INTO bill (category_id, merchant, amount) VALUES (10, 'Music', 5678)");
+    const ledger = gateway.hold(get("/api/ledger"));
+    await late.release();
+    await ledger.arrived;
+    assert.deepEqual(await page.list(), []);
+    assert.deepEqual(await page.bills(), []);
+    await ledger.release();
+    await page.listed("$12.34");
+    await page.hasBills("📺 Music 订阅|记 $56.78");
+  });
+}
+
 test("a trend of another moment than the lists is read again, and one month has none", async (t) => {
   const { app, page } = await start(t);
   const { thisMonth } = app;
@@ -419,7 +454,7 @@ test("the entries of a category or a merchant can be listed alone", async (t) =>
   put(app, "外食", "a", 3000);
   put(app, "外食", null, 700);
   put(app, "交通", "A", 90);
-  Array.from({ length: 12 }, () => put(app, "交通", "JR", 100));
+  Array.from({ length: 12 }, () => put(app, "交通", "Rail", 100));
   put(app, "外食", "A", 40);
   app.sql("UPDATE expense SET deleted_at = 'x' WHERE amount = 40");
   app.sql(
@@ -438,7 +473,7 @@ test("the entries of a category or a merchant can be listed alone", async (t) =>
   assert.equal(await page.filter(), null, "opening a category does not narrow the list");
   await page.listHas(17);
   await page.tap("#spending .all", "看这 13 笔", 120);
-  assert.equal(await page.filter(), "🚃 交通|13笔，共 ¥1,290");
+  assert.equal(await page.filter(), "🚃 交通|13 笔，共 ¥1,290");
   await sleep(300);
   assert.equal(await isDialogOpen(), false, "a double tap stops there");
   assert.ok(
@@ -459,15 +494,15 @@ test("the entries of a category or a merchant can be listed alone", async (t) =>
 
   await page.tap("#spending summary", "外食");
   await page.tap("#spending .all", "看这 3 笔");
-  assert.equal(await page.filter(), "🍜 外食|3笔，共 ¥8,700");
+  assert.equal(await page.filter(), "🍜 外食|3 笔，共 ¥8,700");
   assert.deepEqual(await page.list(), ["🍜 外食|B|¥700", "🍜 a 外食|B|¥3,000", "🍜 A 外食|B|¥5,000"]);
 
   // One spelled differently is the same merchant, called as it was last.
   await page.tap("#spending .part", "a");
-  assert.equal(await page.filter(), "🍜 外食 a|2笔，共 ¥8,000");
+  assert.equal(await page.filter(), "🍜 外食 a|2 笔，共 ¥8,000");
   assert.deepEqual(await page.list(), ["🍜 a 外食|B|¥3,000", "🍜 A 外食|B|¥5,000"]);
   await page.tap("#spending .part", "没填商家");
-  assert.equal(await page.filter(), "🍜 外食 没填商家|1笔，共 ¥700");
+  assert.equal(await page.filter(), "🍜 外食 没填商家|1 笔，共 ¥700");
   assert.deepEqual(await page.list(), ["🍜 外食|B|¥700"]);
 
   // It holds while entries come in, and counts no deleted ones.
@@ -475,10 +510,10 @@ test("the entries of a category or a merchant can be listed alone", async (t) =>
   put(app, "外食", "A", 1);
   await page.comeBack();
   await page.listed("¥1");
-  assert.equal(await page.filter(), "🍜 外食 a|3笔，共 ¥8,001");
+  assert.equal(await page.filter(), "🍜 外食 a|3 笔，共 ¥8,001");
   await page.tap("#show-deleted");
   await page.listed("¥40");
-  assert.equal(await page.filter(), "🍜 外食 a|3笔，共 ¥8,001");
+  assert.equal(await page.filter(), "🍜 外食 a|3 笔，共 ¥8,001");
 });
 
 test("the list is whole again in another month, another ledger and beside the form", async (t) => {
@@ -493,7 +528,7 @@ test("the list is whole again in another month, another ledger and beside the fo
       document.querySelector("#spending details").open = true;
     });
     await page.tap("#spending .part", "A");
-    assert.equal(await page.filter(), "🍜 外食 A|1笔，共 ¥5,000");
+    assert.equal(await page.filter(), "🍜 外食 A|1 笔，共 ¥5,000");
     await page.listHas(1);
   };
   await page.look();

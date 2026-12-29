@@ -13,6 +13,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <optional>
 #include <string_view>
 
 namespace nest::server
@@ -20,10 +21,11 @@ namespace nest::server
   // Format-only validation of a POST /api/expenses body (design §7.3 step 2).
   // Types are strict: "100", 1.5 and 1e3 are not integers, and an unknown
   // field is an error rather than silently dropped content.
-  Result<ExpenseDraft> parseExpenseRequest(std::string_view body);
+  // Without a matching epoch, check only what is invalid in every ledger.
+  Result<ExpenseDraft> parseExpenseRequest(std::string_view body, std::optional<Currency> optBase = Currency::Jpy);
 
   // The same for a PUT /api/expenses/{id} body.
-  Result<ExpenseUpdate> parseExpenseUpdate(std::string_view body);
+  Result<ExpenseUpdate> parseExpenseUpdate(std::string_view body, std::optional<Currency> optBase = Currency::Jpy);
 
   Result<EventAssignment> parseEventAssignment(std::string_view body);
 
@@ -72,6 +74,7 @@ namespace nest::server
   {
     std::chrono::year_month startMonth{};
     std::int64_t initialBudget = 0;
+    Currency baseCurrency = Currency::Jpy;
   };
 
   // A POST /api/ledger body.

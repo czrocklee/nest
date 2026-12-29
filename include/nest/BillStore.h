@@ -43,7 +43,7 @@ namespace nest
   public:
     explicit BillStore(SQLite::Database& connection) noexcept;
 
-    Result<std::vector<Bill>> list(std::chrono::year_month month) const;
+    Result<LedgerList<Bill>> list(std::chrono::year_month month) const;
     Result<std::optional<Bill>> find(std::int64_t id, std::chrono::year_month month) const;
 
     // Adds the bill, or replaces the one of this category and merchant. Texts

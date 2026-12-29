@@ -15,6 +15,7 @@
 #include <vector>
 
 using namespace std::chrono_literals;
+using nest::Currency;
 using nest::Error;
 using nest::ExpenseDraft;
 using nest::test::codeOf;
@@ -57,10 +58,11 @@ namespace
 
   std::string dump(SQLite::Database& connection)
   {
-    return nest::test::rowsAndAuditCount(connection,
-                                         "expense",
-                                         "id, request_hash, amount, category_id, merchant, note, spent_on, event_id, "
-                                         "version, updated_by, updated_at, deleted_at");
+    return nest::test::rowsAndAuditCount(
+      connection,
+      "expense",
+      "id, request_hash, amount, currency, original_amount, rate_micro, rate_date, "
+      "category_id, merchant, note, spent_on, event_id, version, updated_by, updated_at, deleted_at");
   }
 } // namespace
 
@@ -151,16 +153,16 @@ TEST_CASE("ExpenseStore - the request hash is the canonical form v1, computed in
     {ExpenseDraft{.requestId = requestId(3),
                   .amount = 2300,
                   .categoryId = 5,
-                  .optMerchant = "ヨーク \"横浜\"",
-                  .note = "牛乳 \\ 🥛",
+                  .optMerchant = "Market \"河畔\"",
+                  .note = "牛奶 \\ 🥛",
                   .spentOn = 2026y / std::chrono::December / 1d},
-     "5bb61b366f668bb9dd9afafbffeca2f3346494039804e8a57210d13c56092bf1"},
+     "25d860317f76bc3aeb974775281adfce901571b01acce372c1ae4de381d2c9b1"},
     {ExpenseDraft{.requestId = requestId(4),
                   .amount = -10000,
                   .categoryId = 3,
-                  .note = "返品",
+                  .note = "退款",
                   .spentOn = 2027y / std::chrono::January / 2d},
-     "115511467c0f04da436f20a0239befc1ce61d83bdd56e941c9975df7cfda45fe"},
+     "e2cd55877a953913309bc4474ae2c32b5330e9e14db97e5b3889911065fdbd08"},
     {ExpenseDraft{.requestId = requestId(5),
                   .amount = 8650,
                   .currency = nest::Currency::Cny,
@@ -354,11 +356,110 @@ TEST_CASE("ExpenseStore - an entry in yuan keeps its rate until its sum or date 
   CHECK(updated(recent)->amount == 600);
 }
 
-TEST_CASE("ExpenseStore - the latest rate of an entry will do for a week")
+TEST_CASE("ExpenseStore - switching foreign currency alone needs a new rate and replay returns the new price")
+{
+  auto ledger = LedgerFixture{kDecember, Currency::Eur};
+  auto& connection = ledger.connection();
+  auto const writer = ledger.writer(kToday);
+  auto store = nest::ExpenseStore{connection};
+  auto yen = draft();
+  yen.amount = -1000;
+  auto const created = store.create(yen, writer, nest::ExchangeRate{.micro = 6500, .date = kToday});
+  REQUIRE(created.has_value());
+  CHECK(created->expense.currency == Currency::Jpy);
+  CHECK(created->expense.amount == -650);
+
+  auto pounds = yen;
+  pounds.currency = Currency::Gbp;
+  CHECK(codeOf(store.create(pounds, writer, std::nullopt)) == Error::Code::RequestIdConflict);
+  auto update = nest::ExpenseUpdate{.version = 1,
+                                    .amount = -1000,
+                                    .currency = Currency::Gbp,
+                                    .categoryId = 1,
+                                    .optMerchant = "Summit",
+                                    .spentOn = kToday};
+  CHECK(store.needsRate(1, update) == true);
+  CHECK(codeOf(store.update(1, update, writer, std::nullopt)) == Error::Code::Unavailable);
+  auto const changed = store.update(1, update, writer, nest::ExchangeRate{.micro = 1'150'000, .date = kToday});
+  REQUIRE(changed.has_value());
+  CHECK(changed->currency == Currency::Gbp);
+  CHECK(changed->amount == -1150);
+  CHECK(countRows(connection,
+                  "audit_log WHERE command = 'expense.update' AND before_json ->> 'currency' = 'JPY' "
+                  "AND before_json ->> 'amount' = -650 AND after_json ->> 'currency' = 'GBP' "
+                  "AND after_json ->> 'amount' = -1150") == 1);
+
+  auto const replay = store.create(yen, writer, std::nullopt);
+  REQUIRE(replay.has_value());
+  CHECK(replay->isReplay);
+  CHECK(replay->expense.currency == Currency::Gbp);
+  CHECK(replay->expense.amount == -1150);
+  REQUIRE(replay->expense.optConversion.has_value());
+  CHECK(replay->expense.optConversion->originalAmount == -1000);
+  CHECK(replay->expense.optConversion->rate.micro == 1'150'000);
+
+  update.version = 2;
+  CHECK(store.needsRate(1, update) == false);
+  update.currency = Currency::Eur;
+  auto const local = store.update(1, update, writer, std::nullopt);
+  REQUIRE(local.has_value());
+  CHECK(local->amount == -1000);
+  CHECK_FALSE(local->optConversion.has_value());
+  auto const listed = store.list(writer.currentMonth(), writer.currentMonth());
+  REQUIRE(listed.has_value());
+  REQUIRE(listed->rows.size() == 1);
+  CHECK(listed->rows.front().currency == Currency::Eur);
+  CHECK_FALSE(listed->rows.front().optConversion.has_value());
+}
+
+TEST_CASE("ExpenseStore - input and converted amount limits apply independently in base minor units")
+{
+  auto ledger = LedgerFixture{kDecember, Currency::Eur};
+  auto const writer = ledger.writer(kToday);
+  auto store = nest::ExpenseStore{ledger.connection()};
+  auto entry = draft();
+  auto const rate = nest::ExchangeRate{.micro = 200'000, .date = kToday};
+  entry.currency = Currency::Eur;
+  entry.amount = 10'000'001;
+  CHECK(codeOf(store.create(entry, writer, std::nullopt)) == Error::Code::InvalidInput);
+  entry.currency = Currency::Jpy;
+  CHECK(codeOf(store.create(entry, writer, nest::ExchangeRate{.micro = 6500, .date = kToday})) ==
+        Error::Code::InvalidInput);
+  entry.currency = Currency::Cny;
+  entry.amount = -50'000'001;
+  CHECK(codeOf(store.create(entry, writer, rate)) == Error::Code::InvalidInput);
+  entry.amount = -50'000'000;
+  CHECK(codeOf(store.create(entry, writer, nest::ExchangeRate{.micro = 200'001, .date = kToday})) ==
+        Error::Code::InvalidInput);
+  auto const created = store.create(entry, writer, rate);
+  REQUIRE(created.has_value());
+  CHECK(created->expense.amount == -10'000'000);
+}
+
+TEST_CASE("ExpenseStore - a bill can be paid only in the ledger currency")
+{
+  auto ledger = LedgerFixture{kDecember, Currency::Eur};
+  auto& connection = ledger.connection();
+  auto const writer = ledger.writer(kToday);
+  auto store = nest::ExpenseStore{connection};
+  connection.exec("INSERT INTO bill (category_id, merchant, amount) VALUES (1, 'Summit', 1280)");
+  auto payment = draft();
+  payment.optBillId = 1;
+  CHECK(codeOf(store.create(payment, writer, nest::ExchangeRate{.micro = 6500, .date = kToday})) ==
+        Error::Code::InvalidInput);
+  payment.currency = Currency::Eur;
+  auto const paid = store.create(payment, writer, std::nullopt);
+  REQUIRE(paid.has_value());
+  CHECK(paid->expense.currency == Currency::Eur);
+  CHECK(paid->expense.amount == 1280);
+  CHECK_FALSE(paid->expense.optConversion.has_value());
+}
+
+TEST_CASE("ExpenseStore - the latest rate for the same currency pair will do for a week")
 {
   auto ledger = LedgerFixture{kDecember};
   auto const store = nest::ExpenseStore{ledger.connection()};
-  CHECK_FALSE(store.findRate(kToday)->has_value());
+  CHECK_FALSE(store.findRate({Currency::Cny, Currency::Jpy}, kToday)->has_value());
 
   for (auto const day : {20, 22})
   {
@@ -369,9 +470,18 @@ TEST_CASE("ExpenseStore - the latest rate of an entry will do for a week")
       ledger.create(yuan, kToday, nest::test::kActor, nest::ExchangeRate{.micro = day, .date = date}).has_value());
   }
 
-  auto const microOn = [&](int const day)
+  auto dollars = draft(23);
+  dollars.currency = Currency::Usd;
+  REQUIRE(ledger
+            .create(dollars,
+                    kToday,
+                    nest::test::kActor,
+                    nest::ExchangeRate{.micro = 23, .date = 2027y / std::chrono::January / 23d})
+            .has_value());
+
+  auto const microOn = [&](int const day, Currency const from = Currency::Cny, Currency const to = Currency::Jpy)
   {
-    auto const res = store.findRate(2027y / std::chrono::January / day);
+    auto const res = store.findRate({from, to}, 2027y / std::chrono::January / day);
     REQUIRE(res.has_value());
     return res->transform([](nest::ExchangeRate const& rate) { return rate.micro; }).value_or(0);
   };
@@ -381,6 +491,10 @@ TEST_CASE("ExpenseStore - the latest rate of an entry will do for a week")
   CHECK(microOn(22) == 22);
   CHECK(microOn(29) == 22);
   CHECK(microOn(30) == 0);
+  CHECK(microOn(22, Currency::Usd) == 0);
+  CHECK(microOn(29, Currency::Usd) == 23);
+  CHECK(microOn(29, Currency::Usd, Currency::Eur) == 0);
+  CHECK(microOn(29, Currency::Gbp) == 0);
 }
 
 TEST_CASE("ExpenseStore - refusals write nothing")
@@ -460,10 +574,11 @@ TEST_CASE("ExpenseStore - list returns one month, newest first, without deleted 
   auto const january = 2027y / std::chrono::January;
   auto const res = store.list(january, january);
   REQUIRE(res.has_value());
-  REQUIRE(res->size() == 3);
-  CHECK((*res)[0].amount == 300);
-  CHECK((*res)[1].amount == 400);
-  CHECK((*res)[2].amount == 200);
+  CHECK(res->optEpoch == ledger.epoch());
+  REQUIRE(res->rows.size() == 3);
+  CHECK(res->rows[0].amount == 300);
+  CHECK(res->rows[1].amount == 400);
+  CHECK(res->rows[2].amount == 200);
 
   for (auto const month : {2026y / std::chrono::November, 2027y / std::chrono::February})
   {
@@ -499,17 +614,18 @@ TEST_CASE("ExpenseStore - one event assignment spans months and audits the resul
 
   auto const entries = store.listEvent(id, writer.currentMonth());
   REQUIRE(entries.has_value());
-  REQUIRE(entries->size() == 2);
-  CHECK(entries->front().amount == -500);
-  CHECK(entries->front().version == 3);
-  CHECK(entries->front().optEventId == id);
-  CHECK(entries->back().amount == 100);
-  CHECK(entries->back().version == 2);
+  CHECK(entries->optEpoch == ledger.epoch());
+  REQUIRE(entries->rows.size() == 2);
+  CHECK(entries->rows.front().amount == -500);
+  CHECK(entries->rows.front().version == 3);
+  CHECK(entries->rows.front().optEventId == id);
+  CHECK(entries->rows.back().amount == 100);
+  CHECK(entries->rows.back().version == 2);
   REQUIRE(ledger.remove(2, 3, kToday).has_value());
   auto const live = store.listEvent(id, writer.currentMonth());
   REQUIRE(live.has_value());
-  REQUIRE(live->size() == 1);
-  CHECK(live->front().id == 1);
+  REQUIRE(live->rows.size() == 1);
+  CHECK(live->rows.front().id == 1);
   auto const restored = ledger.restore(2, 4, kToday);
   REQUIRE(restored.has_value());
   CHECK(restored->optEventId == id);
@@ -742,15 +858,15 @@ TEST_CASE("ExpenseStore - deleting and restoring change only the state, with one
   REQUIRE(removedRes.has_value());
   CHECK(removedRes->version == 2);
   CHECK(removedRes->optDeletedAt.has_value());
-  CHECK(store.list(january, january)->empty());
-  REQUIRE(store.list(january, january, true)->size() == 1);
+  CHECK(store.list(january, january)->rows.empty());
+  REQUIRE(store.list(january, january, true)->rows.size() == 1);
 
   auto const restoredRes = ledger.restore(1, 2, kToday);
   REQUIRE(restoredRes.has_value());
   CHECK(restoredRes->version == 3);
   CHECK_FALSE(restoredRes->optDeletedAt.has_value());
   CHECK(restoredRes->amount == 1280);
-  CHECK(store.list(january, january)->size() == 1);
+  CHECK(store.list(january, january)->rows.size() == 1);
 
   CHECK(countRows(connection, "audit_log WHERE command LIKE 'expense.%'") == 3);
   CHECK(countRows(connection,

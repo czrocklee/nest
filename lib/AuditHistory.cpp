@@ -5,9 +5,11 @@
 
 #include "SqliteError.h"
 #include <nest/Database.h>
+#include <nest/LedgerStore.h>
 
 #include <SQLiteCpp/Exception.h>
 #include <SQLiteCpp/Statement.h>
+#include <SQLiteCpp/Transaction.h>
 #include <SQLiteCpp/VariadicBind.h>
 
 #include <expected>
@@ -21,6 +23,8 @@ namespace nest
   {
     try
     {
+      auto const snapshot = SQLite::Transaction{connection, SQLite::TransactionBehavior::DEFERRED};
+      auto page = AuditPage{.optEpoch = detail::readEpoch(connection)};
       auto query =
         SQLite::Statement{connection,
                           "SELECT id, at, actor, command, before_json, after_json FROM audit_log WHERE id < ? "
@@ -29,8 +33,6 @@ namespace nest
                    optBeforeId.value_or(std::numeric_limits<std::int64_t>::max()),
                    includesRecording ? 1 : 0,
                    static_cast<std::int64_t>(kAuditPageSize) + 1); // one more tells whether there are older ones
-
-      auto page = AuditPage{};
 
       while (query.executeStep())
       {

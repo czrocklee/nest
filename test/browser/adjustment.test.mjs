@@ -63,6 +63,18 @@ test("money put in raises the balance and stands in the list, apart from the spe
   assert.deepEqual(rows(app), ["存起来 -50000 v3 deleted"]);
 });
 
+test("a USD withdrawal keeps its cents when reopened", async (t) => {
+  const { app, page } = await start(t, { baseCurrency: "USD" });
+  await draft(page, "12.05", "存起来");
+  await page.tap("#adjustment label", "拿出去");
+  await page.tapAdjustment("添加");
+  await closed(page);
+  await page.shows("remaining", "$2,987.95");
+  assert.deepEqual(rows(app), ["存起来 -1205 v1"]);
+  await openRow(page, "−$12.05");
+  assert.equal(await page.value("adjustment-amount"), "12.05");
+});
+
 test("an adjustment of an earlier month is carried over and listed there by its day", async (t) => {
   const { app, page } = await start(t);
   app.sql(
@@ -471,6 +483,22 @@ test("a refused retry does not deny what is known to be added", async (t) => {
   await gateway.idle();
   assert.equal(await page.toasts(), "调整已加上：r +¥500");
   assert.deepEqual(rows(app), ["r 500 v1", "r 500 v1"]);
+});
+
+test("a replacement ledger cannot change the currency of an adjustment waiting for review", async (t) => {
+  const { app, page, gateway } = await start(t, { baseCurrency: "USD" });
+  await draft(page, "12.34", "Cash");
+  gateway.lose(addAdjustment);
+  await page.tapAdjustment("添加");
+  await page.adjustmentSays("没有收到结果");
+
+  gateway.heal();
+  app.replaceLedger("JPY");
+  await page.open();
+  await page.shows("remaining", "¥300,000");
+  await page.toastSays("账本恢复或重建过：Cash +$12.34。请在列表里核对");
+  assert.deepEqual(rows(app), []);
+  assert.equal(gateway.sent(addAdjustment).length, 1);
 });
 
 test("the success of an adjustment in a ledger replaced since is not called one", async (t) => {

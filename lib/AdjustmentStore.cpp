@@ -155,22 +155,23 @@ namespace nest
   {
   }
 
-  Result<std::vector<Adjustment>> AdjustmentStore::list(std::chrono::year_month const month,
-                                                        std::chrono::year_month const currentMonth) const
+  Result<LedgerList<Adjustment>> AdjustmentStore::list(std::chrono::year_month const month,
+                                                       std::chrono::year_month const currentMonth) const
   {
     try
     {
       auto const snapshot = SQLite::Transaction{_connection, SQLite::TransactionBehavior::DEFERRED};
-      if (auto const res = detail::checkLedgerMonth(_connection, month, currentMonth); !res)
+      auto const epochRes = detail::epochForMonth(_connection, month, currentMonth);
+      if (!epochRes)
       {
-        return std::unexpected(res.error());
+        return std::unexpected(epochRes.error());
       }
 
       auto query = SQLite::Statement{_connection,
                                      std::string{kSelect} + "WHERE deleted_at IS NULL AND made_on BETWEEN ?1 || '-01' "
                                                             "AND ?1 || '-31' ORDER BY made_on DESC, id DESC"};
       query.bind(1, formatMonth(month));
-      auto adjustments = std::vector<Adjustment>{};
+      auto adjustments = LedgerList<Adjustment>{.optEpoch = *epochRes};
 
       while (query.executeStep())
       {
@@ -181,7 +182,7 @@ namespace nest
           return std::unexpected(adjustmentRes.error());
         }
 
-        adjustments.push_back(std::move(*adjustmentRes));
+        adjustments.rows.push_back(std::move(*adjustmentRes));
       }
 
       return adjustments;

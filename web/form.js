@@ -1,22 +1,25 @@
 // The entry form with its drafts (design §10.1).
 
-import { isYuanDay, rateFor, rememberCurrency } from "./currency.js";
+import { nextCurrency, otherCurrency, rateFor, rememberCurrency } from "./currency.js";
 import { $, action, element, hold, redraw } from "./dom.js";
 import {
   amountOf,
+  baseCurrency,
   convertDigits,
+  currencies,
+  currencySymbol,
   daysBefore,
   digitsOf,
   enteredAmount,
   findMerchants,
   groupDigits,
+  hasDecimals,
   isSameMerchant,
   isWithinLimit,
+  money,
   pressKey,
-  todayInTokyo,
-  toYen,
-  yen,
-  yuan,
+  toBase,
+  ledgerDay,
 } from "./entry.js";
 import { icon } from "./icons.js";
 import { clearNews } from "./messages.js";
@@ -24,7 +27,6 @@ import {
   activeEvent,
   app,
   categoryOf,
-  isInYuan,
   nameOfAnyDay,
   nameOfCategory,
   nameOfDay,
@@ -37,7 +39,7 @@ import { t } from "./text.js";
 const emptyDraft = () => ({
   digits: "",
   separator: "", // an invalid physical key, until erased
-  isYuan: isYuanDay(),
+  currency: nextCurrency(),
   isRefund: false,
   merchant: "",
   typed: "", // as the merchant; one picked from the row differs
@@ -60,7 +62,7 @@ export let draft = emptyDraft();
 // Whether nothing is in it, although something may have been.
 export const isBlank = ({ digits, separator, categoryId, merchant, spentOn, mark }) =>
   digits === "" && !separator && categoryId === null && merchant === "" && mark === null &&
-  (spentOn === null || spentOn === todayInTokyo());
+  (spentOn === null || spentOn === ledgerDay());
 
 // Drafts that made room for another entry.
 let shelved = [];
@@ -95,20 +97,44 @@ function checkCategory(held) {
 // under a finger.
 let offered = { key: "", names: [] };
 
-// What the entry will come to in yen, or null while the rate is not known.
-function yenOf(amount, spentOn) {
-  if (!draft.isYuan || amount === 0) {
-    return amount;
-  }
+const kPickerPauseMs = 150;
+let delayedQuote = null;
 
-  const rate = rateFor(spentOn, renderDraft);
-  return rate === null ? null : toYen(amount, rate);
+function pauseQuote() {
+  clearTimeout(delayedQuote?.timer);
+  delayedQuote = null;
+  if (draft.currency === baseCurrency || amountOf(draft) === 0) return;
+
+  const picked = draft;
+  const timer = setTimeout(() => {
+    delayedQuote = null;
+    if (draft === picked) draftRate(draft.spentOn ?? ledgerDay());
+  }, kPickerPauseMs);
+  delayedQuote = { draft, timer };
 }
 
-// What the record button says of the amount.
-function describeAmount(amount, inYen) {
-  if (!draft.isYuan) return yen(amount);
-  return inYen === null ? yuan(amount) : `${yuan(amount)} ≈ ${yen(inYen)}`;
+function draftRate(spentOn) {
+  const { currency } = draft;
+  const target = baseCurrency;
+  if (page.ledger?.status !== "active" || currency === target) return null;
+
+  function showQuote() {
+    if (page.ledger?.status !== "active" || target !== baseCurrency) return;
+    if (draft.currency === currency && (draft.spentOn ?? ledgerDay()) === spentOn && amountOf(draft) !== 0) renderDraft();
+  }
+  return rateFor(spentOn, currency, delayedQuote?.draft === draft ? null : showQuote);
+}
+
+// What the ledger will record, or null while the rate is not known.
+function estimate(amount, spentOn) {
+  if (draft.currency === baseCurrency || amount === 0) return amount;
+  const rate = draftRate(spentOn);
+  return rate === null ? null : toBase(amount, rate, draft.currency);
+}
+
+function describeAmount(amount, inBase) {
+  const entered = money(amount, draft.currency);
+  return draft.currency === baseCurrency || inBase === null ? entered : `${entered} ≈ ${money(inBase)}`;
 }
 
 // Measure both at full size in the same layout, after the date has taken its space.
@@ -116,13 +142,10 @@ function fitForm() {
   const amount = $("amount");
   const submit = $("submit");
   amount.style.fontSize = "";
-  amount.classList.remove("compact");
   submit.classList.remove("long");
 
   const isLong = submit.scrollHeight > submit.clientHeight;
-  const compact = amount.scrollWidth > amount.clientWidth;
-  if (compact) amount.classList.add("compact");
-  if (compact && amount.scrollWidth > amount.clientWidth) {
+  if (amount.scrollWidth > amount.clientWidth) {
     const fixed = $("currency").offsetWidth;
     const size = parseFloat(getComputedStyle(amount).fontSize);
     const scale = (amount.clientWidth - fixed - 1) / (amount.scrollWidth - fixed);
@@ -132,22 +155,29 @@ function fitForm() {
 }
 
 function renderAmount(amount) {
-  const { digits, separator, isYuan, isRefund, mark } = draft;
+  const { digits, separator, currency, isRefund, mark } = draft;
   $("show-entry").textContent = isBlank(draft)
     ? t.list.newEntry
-    : t.nav.resume(amount ? (isYuan ? yuan(amount) : yen(amount)) : null);
+    : t.nav.resume(amount ? money(amount, currency) : null);
 
   const display = $("amount");
-  const symbol = isYuan ? t.yuanSign : "¥";
-  if (display.dataset.symbol !== symbol) {
-    display.dataset.symbol = symbol;
-    display.classList.toggle("yuan", isYuan);
-    const currency = $("currency");
-    currency.textContent = symbol;
-    currency.dataset.unit = isYuan ? t.form.yuanLabel : t.form.yenLabel;
-    currency.setAttribute("aria-label", isYuan ? t.form.yuan : t.form.yen);
-    $("key-00").textContent = isYuan ? "." : "00";
-    $("key-00").setAttribute("aria-label", isYuan ? t.form.point : "00");
+  const toggle = $("currency");
+  const switchLabel = t.form.switchCurrency(currency, otherCurrency(currency));
+  if (toggle.title !== switchLabel) {
+    toggle.title = switchLabel;
+    toggle.setAttribute("aria-label", switchLabel);
+  }
+  $("currency-code").classList.toggle("foreign", currency !== baseCurrency);
+  if (display.dataset.currency !== currency) {
+    display.dataset.currency = currency;
+    const unit = $("amount-unit");
+    unit.textContent = currencySymbol(currency);
+    if (currency === "CNY" && display.matches(":lang(zh)")) $("digits").after(unit);
+    else $("digits").before(unit);
+    $("currency-code").value = currency;
+    const decimal = hasDecimals(currency);
+    $("key-00").textContent = decimal ? "." : "00";
+    $("key-00").setAttribute("aria-label", decimal ? t.form.point : "00");
   }
 
   $("sign").textContent = isRefund ? "−" : "";
@@ -216,7 +246,7 @@ function renderEvent() {
 // Show a changed date or link before taking a tap to record it.
 export function readyDraft() {
   const eventId = draftEvent()?.id;
-  if ($("date").max !== todayInTokyo() || eventId !== shownEventId) {
+  if ($("date").max !== ledgerDay() || eventId !== shownEventId) {
     renderDraft();
     return;
   }
@@ -225,10 +255,10 @@ export function readyDraft() {
 
 // The button says what it records, or what is still missing.
 function renderSubmit(category, amount, spentOn, today) {
-  const inYen = yenOf(amount, spentOn);
+  const inBase = estimate(amount, spentOn);
   const missing = [
     amount === 0 && t.form.noAmount,
-    inYen !== null && !isWithinLimit(inYen) && t.form.tooMuch,
+    inBase !== null && !isWithinLimit(inBase) && t.form.tooMuch,
     category === null && t.form.noCategory,
   ].filter(Boolean);
   $("submit").disabled = draft.separator !== "" || missing.length > 0;
@@ -243,7 +273,7 @@ function renderSubmit(category, amount, spentOn, today) {
       ...(spentOn === today ? [] : [element("span", "past", nameOfAnyDay(spentOn, today)), " "]),
       `${t.form.record(`${category.icon} ${category.name}`)} `,
       ...(merchant === "" ? [] : [element("span", "merchant", merchant), " "]),
-      element("span", "", describeAmount(amount, inYen)),
+      element("span", "", describeAmount(amount, inBase)),
     );
   }
 }
@@ -251,7 +281,7 @@ function renderSubmit(category, amount, spentOn, today) {
 export function renderDraft() {
   const category = categoryOf(draft.categoryId) ?? null;
   const amount = amountOf(draft);
-  const today = todayInTokyo();
+  const today = ledgerDay();
   const spentOn = draft.spentOn ?? today;
   renderMerchants(category);
   renderChoices(category);
@@ -401,7 +431,10 @@ export function dropDrafts() {
 // Tapping the same reminder or refund again must not reset a partly entered amount.
 export function fillForm(mark, { eventId, ...fields }) {
   const sameKind = draft.mark === mark && draft.corrects === null;
-  if (sameKind && draft.sourceId === fields.sourceId && draft.chosenFrom?.epoch === page.ledger?.epoch) {
+  if (
+    sameKind && draft.sourceEpoch === page.ledger.epoch &&
+    draft.sourceId === fields.sourceId && draft.sourceVersion === fields.sourceVersion
+  ) {
     app.showForm();
     return;
   }
@@ -413,8 +446,9 @@ export function fillForm(mark, { eventId, ...fields }) {
   const chosenFrom = fields.chosenFrom ?? { epoch: page.ledger.epoch, name: nameOfCategory(categoryId) };
   draft = {
     ...emptyDraft(),
-    spentOn: todayInTokyo(),
+    spentOn: ledgerDay(),
     typed: merchant, // it stays when the category is corrected
+    sourceEpoch: chosenFrom.epoch, // unlike the category, the source cannot move to another ledger
     chosenFrom,
     event: eventId ? { id: eventId, epoch: chosenFrom.epoch, inherited: true } : null,
     startedAt: clock(),
@@ -428,14 +462,14 @@ export function fillForm(mark, { eventId, ...fields }) {
 // A refund is an entry of its own, booked today and not on the day of the
 // expense (P4, design §8.1). It starts as a refund of the whole amount.
 export function startRefund(expense) {
-  const { merchant, categoryId } = expense;
-  const isYuan = isInYuan(expense);
+  const { merchant, categoryId, currency } = expense;
   clearNews();
   fillForm(t.form.refund, {
     sourceId: expense.id,
+    sourceVersion: expense.version,
     eventId: expense.eventId,
-    digits: digitsOf(enteredAmount(expense), isYuan),
-    isYuan,
+    digits: digitsOf(enteredAmount(expense), currency),
+    currency,
     isRefund: true,
     merchant: merchant ?? "",
     categoryId,
@@ -444,26 +478,31 @@ export function startRefund(expense) {
 
 // ---------------------------------------------------------------- taps and keys
 
-export function change(fields) {
+export function change(fields, { fromPicker = false } = {}) {
   const followEvent = followsActiveEvent();
   const edited = draft.edited || (draft.mark !== null &&
-    ["digits", "isYuan", "categoryId", "merchant", "spentOn", "separator", "event"].some(
+    ["digits", "currency", "categoryId", "merchant", "spentOn", "separator", "event"].some(
       (key) => key in fields && fields[key] !== draft[key],
     ));
   draft = { ...draft, ...fields, edited };
-  draft.spentOn = isBlank(draft) ? null : draft.spentOn ?? todayInTokyo();
+  draft.spentOn = isBlank(draft) ? null : draft.spentOn ?? ledgerDay();
   if (followEvent && draft.spentOn) {
     const active = activeEvent();
     draft.event = active ? { id: active.id, epoch: page.ledger.epoch } : null;
   }
+  if (fromPicker) pauseQuote();
   renderDraft();
 }
 
-// For a page that has stayed open since the day before.
-export function forgetYuan() {
-  if (draft.isYuan && draft.digits === "" && draft.mark === null && !isYuanDay()) {
-    change({ isYuan: false });
-  }
+// A category, merchant or date can start the entry before the first digit.
+export function syncCurrency() {
+  if (isBlank(draft)) draft.currency = nextCurrency();
+}
+
+export function forgetCurrency() {
+  const { currency } = draft;
+  syncCurrency();
+  if (draft.currency !== currency) renderDraft();
 }
 
 // Choosing a category or a merchant is part of the entry like the amount is, so
@@ -492,7 +531,8 @@ function askToResume(key) {
   const startedAt = clock();
   const dialog = $("resume");
   const number = groupDigits(held.digits);
-  $("resume-title").textContent = t.form.resume(held.isYuan ? t.yuan(number) : `¥${number}`);
+  const amount = held.currency === "CNY" ? t.yuan(number) : currencySymbol(held.currency) + number;
+  $("resume-title").textContent = t.form.resume(amount);
 
   function answer(isNew) {
     dialog.close();
@@ -519,7 +559,9 @@ function press(key) {
     return;
   }
 
-  forgetYuan();
+  const decimal = hasDecimals(draft.currency);
+  forgetCurrency();
+  if (key === "00" && decimal !== hasDecimals(draft.currency)) return;
   // Ignoring a physical comma would turn 1,50 into 150. Stop taking digits
   // until the member erases the separator instead of guessing its meaning.
   if (draft.separator !== "") {
@@ -528,7 +570,7 @@ function press(key) {
     }
     return;
   }
-  if (key === "," || key === ".") {
+  if (key === "," || (key === "." && (!hasDecimals(draft.currency) || draft.digits.includes(".")))) {
     clearNews();
     change({ separator: key });
     return;
@@ -537,7 +579,7 @@ function press(key) {
     askToResume(key);
     return;
   }
-  const digits = pressKey(draft.digits, key, draft.isYuan);
+  const digits = pressKey(draft.digits, key === "." ? "00" : key, draft.currency);
   // Erasing a wrong amount does not stop the clock: correcting is part of the
   // entry.
   const startedAt = draft.startedAt ?? (digits === "" ? null : clock());
@@ -564,11 +606,27 @@ $("active-event").addEventListener("click", () => {
   if (stop) setActiveEvent(null);
   change({ event: null, skipsEvent: !stop });
 });
+
+function chooseCurrency(currency, pickedDigits) {
+  if (currency === draft.currency) return;
+  rememberCurrency(currency, draft.currency);
+  const digits = convertDigits(pickedDigits ?? draft.digits, currency);
+  change({ currency, digits }, { fromPicker: pickedDigits !== undefined });
+}
+
+// Arrow keys select every option on the way. Passing through JPY must not
+// discard cents, but a new keystroke in the amount starts from what is shown.
+let picking = null;
+$("currency-code").append(...currencies.map((code) => new Option(code, code)));
+$("currency-code").addEventListener("change", (event) => {
+  const digits = picking?.draft === draft ? picking.digits : draft.digits;
+  chooseCurrency(event.target.value, digits);
+  picking = { draft, digits };
+});
+$("currency-code").addEventListener("blur", () => { picking = null; });
 $("currency").addEventListener("click", () => {
   hold($("currency"));
-  const isYuan = !draft.isYuan;
-  rememberCurrency(isYuan);
-  change({ isYuan, digits: convertDigits(draft.digits, isYuan) });
+  chooseCurrency(otherCurrency(draft.currency));
 });
 $("merchant").addEventListener("input", (event) => {
   change({ merchant: event.target.value, typed: event.target.value });
@@ -589,11 +647,11 @@ function showDays(isShown) {
 
 function chooseDay(day) {
   showDays(false);
-  change({ spentOn: day === "" || day === todayInTokyo() ? null : day });
+  change({ spentOn: day === "" || day === ledgerDay() ? null : day });
 }
 
 $("days").prepend(
-  ...t.days.map((name, i) => action(name, () => chooseDay(daysBefore(todayInTokyo(), i)))),
+  ...t.days.map((name, i) => action(name, () => chooseDay(daysBefore(ledgerDay(), i)))),
 );
 $("show-days").addEventListener("click", () => showDays($("days").hidden));
 document.addEventListener("pointerdown", (event) => {
@@ -610,22 +668,21 @@ $("date").addEventListener("click", (event) => {
   }
 });
 
-// A physical keyboard types into the amount unless a field has the focus.
+// Keep arrow keys and letter searches on the currency picker while typing the amount.
 document.addEventListener("keydown", (event) => {
-  const isElsewhere = document.querySelector("dialog[open]") !== null || event.target instanceof HTMLInputElement;
+  const onCurrency = event.target === $("currency-code");
+  const isElsewhere =
+    document.querySelector("dialog[open]") !== null ||
+    event.target instanceof HTMLInputElement || (event.target instanceof HTMLSelectElement && !onCurrency);
 
   if (isElsewhere || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) {
     return;
   }
 
   const key = event.key.normalize("NFKC");
-  if (key === "." && draft.isYuan && !draft.digits.includes(".")) {
-    press("00");
-  } else if (/^[0-9.,]$/.test(key)) {
-    press(key);
-  } else if (key === "Backspace") {
-    press("back");
-  }
+  if (!/^[0-9.,]$/.test(key) && key !== "Backspace") return;
+  if (onCurrency) event.preventDefault();
+  press(key === "Backspace" ? "back" : key);
 });
 
 window.addEventListener("resize", fitForm);

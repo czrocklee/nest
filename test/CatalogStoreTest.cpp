@@ -39,9 +39,8 @@ TEST_CASE("CatalogStore - the default categories come in entry-panel order")
     names += category.name + " ";
   }
 
-  CHECK(names ==
-        "超市日用 便利店 外食 交通 学校 课外班 孩子 医疗 水电网话 订阅 衣物 家电家具 玩乐 旅行 人情 保险 故乡纳税 "
-        "零用现金 其他 ");
+  CHECK(names == "超市日用 便利店 外食 交通 学校 课外班 孩子 医疗 水电网话 订阅 衣物 家电家具 玩乐 旅行 人情 保险 税费 "
+                 "零用现金 其他 ");
 }
 
 TEST_CASE("CatalogStore - the order by use counts what was recorded in a period")
@@ -150,9 +149,10 @@ TEST_CASE("CatalogStore - each category has its merchants, latest first")
   {
     auto const res = store.merchants();
     REQUIRE(res.has_value());
+    CHECK(res->optEpoch == ledger.epoch());
     auto text = std::string{};
 
-    for (auto const& merchant : *res)
+    for (auto const& merchant : res->rows)
     {
       text += merchant.name + std::to_string(merchant.categoryId) + "|";
     }
@@ -161,21 +161,21 @@ TEST_CASE("CatalogStore - each category has its merchants, latest first")
   };
 
   CHECK(listed().empty());
-  record(5, "JR");
+  record(5, "RAIL");
   record(1, "SUMMIT");
-  record(12, "JR"); // another purpose, so listed there too
-  record(1, "すき家");
+  record(12, "RAIL"); // another purpose, so listed there too
+  record(1, "面包店");
   record(1, std::nullopt);
   record(1, "Ａ");
   record(1, "ａ"); // not a letter from A to Z
   record(1, "Summit");
-  CHECK(listed() == "Summit1|ａ1|Ａ1|すき家1|JR12|JR5|");
+  CHECK(listed() == "Summit1|ａ1|Ａ1|面包店1|RAIL12|RAIL5|");
 
   ledger.connection().exec("UPDATE expense SET deleted_at = 'x' WHERE merchant = 'Summit'");
-  CHECK(listed() == "ａ1|Ａ1|すき家1|JR12|SUMMIT1|JR5|");
+  CHECK(listed() == "ａ1|Ａ1|面包店1|RAIL12|SUMMIT1|RAIL5|");
 
-  ledger.connection().exec("UPDATE expense SET category_id = 12, merchant = 'Jr' WHERE merchant = 'すき家'");
-  CHECK(listed() == "ａ1|Ａ1|Jr12|SUMMIT1|JR5|");
+  ledger.connection().exec("UPDATE expense SET category_id = 12, merchant = 'Rail' WHERE merchant = '面包店'");
+  CHECK(listed() == "ａ1|Ａ1|Rail12|SUMMIT1|RAIL5|");
 }
 
 TEST_CASE("CatalogStore - a new category comes last and is audited")

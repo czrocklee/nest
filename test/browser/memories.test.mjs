@@ -66,6 +66,7 @@ test("a stale monthly note cannot overwrite the other member's change or lose wh
 
 for (const [status, code, reason] of [
   [403, "forbidden", "你不是这个账本的成员"],
+  [409, "member_mismatch", "登录的成员变了。请先复制要保留的内容，然后在新标签页登录原账号。"],
   [409, "ledger_not_initialized", "账本还没有设置"],
   [503, "unavailable", "服务器暂时不可用"],
 ]) {
@@ -106,9 +107,9 @@ test("event edits keep focus and unchanged days in the month, journal and previe
   await refresh();
   assert.ok(await kept());
   assert.ok(await page.run(() => window.kept.every((rows) => rows[1].isConnected)));
-  app.sql("UPDATE life_event SET title = '札幌', version = version + 1");
+  app.sql("UPDATE life_event SET title = '看雪', version = version + 1");
   await refresh();
-  for (const list of lists) assert.match(await page.text(list), /札幌/);
+  for (const list of lists) assert.match(await page.text(list), /看雪/);
   assert.ok(await kept());
 });
 
@@ -145,6 +146,57 @@ test("an event can span months and categories; linking and unlinking never chang
   await page.shows("event-total", "¥720");
   assert.equal(await page.text("remaining"), balance);
   assert.deepEqual(app.entries().map((row) => row.event_id), [id, null, null]);
+});
+
+test("a replacement discovered when linking entries never offers the other ledger's amounts", async (t) => {
+  const { app, page, gateway } = await start(t, { isOpen: false });
+  app.record(300);
+  await page.open();
+  await addEvent(page, "旅行", app.today);
+  await page.until(() => !document.getElementById("event-status").textContent);
+
+  app.replaceLedger("USD");
+  app.sql("UPDATE expense SET amount = 1234, currency = 'USD'");
+  const ledger = gateway.hold(get("/api/ledger"));
+  await page.tap("#assign-event");
+  await ledger.arrived;
+  assert.equal(await page.text("assign-choices"), "");
+  assert.equal(await page.isVisible("assign"), false);
+  await ledger.release();
+  await page.listed("$12.34");
+  await page.look();
+  await page.tap("#month-events button", "旅行");
+  await page.tap("#assign-event");
+  await page.shows("assign-choices", "$12.34");
+});
+
+test("a replacement discovered in event details cannot advance an open editor's version", async (t) => {
+  const { app, page, gateway } = await start(t, { isOpen: false });
+  const id = crypto.randomUUID();
+  app.sql("INSERT INTO life_event (id, title, starts_on, ends_on) VALUES (?, 'Trip', ?, ?)", id, app.today, app.today);
+  app.record(300);
+  app.sql("UPDATE expense SET event_id = ?", id);
+  await page.open();
+  await page.look();
+  await page.tap("#month-events button", "Trip");
+  await page.tap("#event-entries .item", "¥300");
+  await page.canSave();
+
+  // Only the event detail is still outstanding when the database changes.
+  const detail = gateway.hold(get(`/api/events/${id}/expenses`));
+  await page.comeBack();
+  await detail.arrived;
+  app.replaceLedger();
+  app.changeElsewhere(300, "amount = 700");
+  const ledger = gateway.hold(get("/api/ledger"));
+  await detail.release();
+  await ledger.arrived;
+  assert.equal(await page.text("event-entries"), "");
+  assert.equal(await page.status(), "");
+  await ledger.release();
+  await page.listed("¥700");
+  assert.equal(await page.value("editor-amount"), "300");
+  assert.equal(await page.status(), "");
 });
 
 test("a narrow phone shows the checkbox, merchant and amount together when linking entries", async (t) => {
@@ -187,13 +239,13 @@ test("reading the entries of an event does not move its controls under a finger"
 
 test("an offline entry keeps its event after the device stops linking, even on a fresh page", async (t) => {
   const { app, page, gateway } = await start(t);
-  await addEvent(page, "札幌", app.today);
+  await addEvent(page, "看雪", app.today);
   await page.tap("#toggle-event");
-  await page.shows("active-event", "札幌");
+  await page.shows("active-event", "看雪");
   gateway.lose(send);
   await page.record("325", "外食");
   await page.waits(1);
-  for (const list of ["waiting", "days-list", "preview"]) assert.match(await page.text(list), /札幌/);
+  for (const list of ["waiting", "days-list", "preview"]) assert.match(await page.text(list), /看雪/);
   await page.tap("#active-event");
   assert.equal(await page.isVisible("active-event"), false);
   gateway.heal();
@@ -230,7 +282,8 @@ test("skipping one entry doesn't end automatic linking, and a refund keeps its o
   await page.tap("#edit-event");
   await page.tap("#remove-event");
   await page.tap("#proceed");
-  await page.shows("memory-status", "还有账目关联");
+  await page.shows("memory-status", "还有账目关联这个事件");
+  await page.shows("memory-status", "已删除的账目要先恢复，解除关联后可以再删除");
 });
 
 test("erasing and retyping the amount keeps the event skipped for just that entry", async (t) => {
@@ -283,7 +336,7 @@ test("a lost event reply can be retried, but its open editor cannot follow a res
   await fill(page, { "event-name": "新家二号" });
   app.replaceLedger();
   await page.tap("#memory-save");
-  await page.shows("memory-status", "账本已更换");
+  await page.shows("memory-status", "账本恢复或重建过。请先复制要保留的内容");
   assert.equal(await page.value("event-name"), "新家二号");
   assert.deepEqual(app.sql("SELECT title FROM life_event").map((row) => row.title), ["新家"]);
   assert.equal(app.sql("SELECT count(*) AS n FROM audit_log WHERE command = 'event.put'")[0].n, 1);

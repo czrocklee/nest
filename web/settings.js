@@ -88,7 +88,7 @@ export function createDialog(
 
   function open(fields, context = { member: page.me.email, epoch: page.ledger.epoch }) {
     session = {
-      context,
+      context: { baseCurrency: page.ledger.baseCurrency, ...context },
       status: "",
       isLoaded: false,
       isBusy: false,
@@ -287,9 +287,9 @@ export function createDialog(
   async function add(path, content, { read, match, label }) {
     const mine = session;
     const { context, requestId } = mine;
-    const { member, epoch } = context;
+    const { member, epoch, baseCurrency } = context;
     const key = keyOf(context, `new ${requestId}`);
-    const attempt = { key, epoch, requestId, content, token: crypto.randomUUID() };
+    const attempt = { key, epoch, baseCurrency, requestId, content, token: crypto.randomUUID() };
     const answer = (outcome) => ({ topic: key, attempt, label, outcome, isShown: shown(mine) });
     if (isStuck()) return answer("stuck");
 
@@ -364,7 +364,7 @@ export function createDialog(
 
   async function observeAdditions(items, stateOf, { epoch: now, attempts }) {
     const last = new Map(attempts.map((attempt) => [attempt.key, attempt]));
-    for (const [key, { epoch, requestId, content }] of last) {
+    for (const [key, { epoch, baseCurrency, requestId, content }] of last) {
       const replaced = epoch !== now;
       const item = replaced ? null : items.find((it) => it.requestId === requestId);
       if (item === undefined || session?.requestId === requestId) {
@@ -389,7 +389,7 @@ export function createDialog(
         }
         rememberAddition(key, state);
       }
-      onResult(key, ...tellAdded(saved.tried ?? content, review ? null : item));
+      onResult(key, ...tellAdded(saved.tried ?? content, review ? null : item, baseCurrency));
     }
   }
 
@@ -408,7 +408,7 @@ export function createDialog(
     if (attempt && isSettled(outcome)) {
       // A success can answer an earlier send, not the last correction.
       const tried = outcome === "done" ? answer.tried : attempt.content;
-      onResult(topic, ...tellAdded(tried, itemOf(answer.state, attempt.requestId)));
+      onResult(topic, ...tellAdded(tried, itemOf(answer.state, attempt.requestId), attempt.baseCurrency));
     } else if (outcome === "done") {
       onResult(topic, t.about(done, label), false);
     } else if (isInDoubt) {
@@ -432,7 +432,7 @@ export function createDialog(
     session.isOver = true;
     session.isSignedOut = outcome === "signin";
     session.isStale = true;
-    session.status = session.isSignedOut ? text : t.dialog.over(text);
+    session.status = session.isSignedOut ? t.join(text, t.dialog.beforeSignIn) : t.dialog.over(text);
     render();
   }
 

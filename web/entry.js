@@ -1,22 +1,24 @@
 // Rules of the page that need no DOM or network; see doc/design.md §8.5, §10.1
 // and §10.2.
 
-import { shortMonth, t } from "./text.js";
+import { setTimeZone, shortMonth, t } from "./text.js";
+export { ledgerDay } from "./text.js";
 
 const kMaxAmount = 10_000_000;
-const kMaxYuan = 500_000;
+const kMaxForeignAmount = 50_000_000;
 const kMaxBudget = 100_000_000;
 
-const tokyoDate = new Intl.DateTimeFormat("en-US", {
-  timeZone: "Asia/Tokyo",
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-});
+const symbols = { USD: "$", EUR: "€", GBP: "£", JPY: "¥", CNY: t.yuanSign };
+export const currencies = Object.keys(symbols);
+export const currencySymbol = (currency) => symbols[currency];
+export const hasDecimals = (currency) => currency !== "JPY";
+const scale = (currency) => hasDecimals(currency) ? 100 : 1;
+export let baseCurrency = "JPY";
 
-export function todayInTokyo(now = new Date()) {
-  const parts = Object.fromEntries(tokyoDate.formatToParts(now).map(({ type, value }) => [type, value]));
-  return `${parts.year}-${parts.month}-${parts.day}`;
+export function configureLedger({ baseCurrency: currency = "JPY", timeZone = "Asia/Tokyo" }) {
+  if (!currencies.includes(currency)) throw new RangeError("Unknown ledger currency");
+  setTimeZone(timeZone);
+  baseCurrency = currency;
 }
 
 // The date this many days earlier.
@@ -55,38 +57,42 @@ export function findMerchants(merchants, { categoryId, typed }) {
 }
 
 const grouped = new Intl.NumberFormat("en-US").format;
-const groupedYuan = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format;
 
-export function yen(amount) {
-  return `${amount < 0 ? "−" : ""}¥${grouped(Math.abs(amount))}`;
+export function money(amount, currency = baseCurrency) {
+  const value = Math.abs(amount);
+  const whole = grouped(Math.floor(value / scale(currency)));
+  const cents = hasDecimals(currency) ? `.${String(value % 100).padStart(2, "0")}` : "";
+  const display = currency === "CNY" ? t.yuan(whole, cents) : currencySymbol(currency) + whole + cents;
+  return (amount < 0 ? "−" : "") + display;
 }
 
-// A sum in fen. ¥ stands for yuan as well, so it alone does not tell it from yen.
-export const yuan = (fen) =>
-  `${fen < 0 ? "−" : ""}${t.yuan(groupedYuan(Math.abs(fen) / 100))}`;
+// Outboxes from before currency selection hold JPY entries. Resolve omitted
+// currencies for display and review without changing the body sent on retries.
+export const baseOf = (entry) => entry.baseCurrency ?? "JPY";
+export const requestOf = (entry) => ({ currency: baseOf(entry), ...JSON.parse(entry.body) });
+export const entered = ({ amount, currency }) => money(amount, currency);
 
-// A request has the amount as it was entered, in yen or fen.
-export const entered = ({ amount, currency }) => (currency === "CNY" ? yuan(amount) : yen(amount));
+// The intermediate product may exceed Number.MAX_SAFE_INTEGER (design §7.6).
+export function toBase(amount, rateMicro, currency) {
+  const numerator = BigInt(Math.abs(amount)) * BigInt(rateMicro) * BigInt(scale(baseCurrency));
+  const divisor = 1_000_000n * BigInt(scale(currency));
+  return Math.sign(amount) * Math.max(Number((numerator + divisor / 2n) / divisor), 1);
+}
 
-// What the server will make of a sum in fen (design §7.6).
-export const toYen = (fen, rateMicro) =>
-  Math.sign(fen) * Math.max(Math.floor((Math.abs(fen) * rateMicro + 5e7) / 1e8), 1);
-
-// Whether the ledger takes this many yen.
 export const isWithinLimit = (amount) => Math.abs(amount) <= kMaxAmount;
+export const signedMoney = (amount, currency) => `${amount > 0 ? "+" : ""}${money(amount, currency)}`;
+export const maxEnteredAmount = (currency, base = baseCurrency) =>
+  currency === base || !hasDecimals(currency) ? kMaxAmount : kMaxForeignAmount;
 
-export const signedYen = (amount) => `${amount > 0 ? "+" : ""}${yen(amount)}`;
-
-// The digits after a keypad key; a key that would exceed the limit or start
-// the number with a zero does nothing. For yuan "00" is the decimal point.
-export function pressKey(digits, key, isYuan = false) {
+// The key labelled "00" becomes the decimal point on a fractional keypad.
+export function pressKey(digits, key, currency = baseCurrency) {
   if (key === "back") {
     return digits.slice(0, -1);
   }
 
-  if (isYuan) {
+  if (hasDecimals(currency)) {
     const next = key === "00" ? `${digits || "0"}.` : digits === "0" ? key : digits + key;
-    return /^(0|[1-9]\d*)(\.\d{0,2})?$/.test(next) && Number(next) <= kMaxYuan ? next : digits;
+    return /^(0|[1-9]\d*)(\.\d{0,2})?$/.test(next) && Number(next) <= maxEnteredAmount(currency) / 100 ? next : digits;
   }
 
   const next = digits + key;
@@ -94,13 +100,13 @@ export function pressKey(digits, key, isYuan = false) {
 }
 
 // The digits typed so far when the currency changes: what does not fit goes.
-export const convertDigits = (digits, isYuan) =>
-  isYuan ? (Number(digits) <= kMaxYuan ? digits : "") : digits.replace(/^0(\..*)?$|\..*/, "");
+export const convertDigits = (digits, currency) => hasDecimals(currency)
+  ? (Number(digits) <= maxEnteredAmount(currency) / 100 ? digits : "")
+  : digits.replace(/^0(\..*)?$|\..*/, "");
 
-// The amount that was typed, in yen or fen, and back.
-export const amountOf = ({ digits, isRefund, isYuan }) =>
-  (isRefund ? -1 : 1) * Math.round(Number(digits) * (isYuan ? 100 : 1));
-export const digitsOf = (amount, isYuan) => String(Math.abs(amount) / (isYuan ? 100 : 1));
+export const amountOf = ({ digits, isRefund, currency = baseCurrency }) =>
+  (isRefund ? -1 : 1) * Math.round(Number(digits) * scale(currency));
+export const digitsOf = (amount, currency = baseCurrency) => String(Math.abs(amount) / scale(currency));
 
 export function groupDigits(digits) {
   const [whole, ...fraction] = digits.split(".");
@@ -130,8 +136,8 @@ export function regroup(text, cursor) {
 // Everything a send depends on, fixed once: a retry repeats exactly this, so
 // after midnight it is still a replay and never acts for another member.
 export function freezeRequest(draft, { member, epoch, requestId }) {
-  const { isYuan, categoryId, merchant, spentOn } = draft;
-  const body = { requestId, amount: amountOf(draft), ...(isYuan && { currency: "CNY" }), categoryId, spentOn };
+  const { currency = baseCurrency, categoryId, merchant, spentOn } = draft;
+  const body = { requestId, amount: amountOf(draft), currency, categoryId, spentOn };
 
   if (draft.billId !== undefined) {
     body.billId = draft.billId;
@@ -142,24 +148,21 @@ export function freezeRequest(draft, { member, epoch, requestId }) {
   const name = merchant.trim();
   if (name) body.merchant = name;
 
-  return { requestId, member, epoch, body: JSON.stringify(body) };
+  return { requestId, member, epoch, baseCurrency, body: JSON.stringify(body) };
 }
-
-// An entry in yuan has the fen beside the yen they came to.
 export const enteredAmount = ({ amount, originalAmount }) => originalAmount ?? amount;
 
 const isObject = (body) => body !== null && typeof body === "object";
 const isTextOrNull = (value) => value === null || typeof value === "string";
 
-const isYen = ({ currency, originalAmount }) => currency === "JPY" && originalAmount === null;
-
 // Whether this is a whole entry under the requestId. Anything less proves
 // nothing about the request and could not be shown either.
-const isEntry = (expense, requestId) =>
+const isEntry = (expense, requestId, base) =>
   isObject(expense) &&
   expense.requestId === requestId &&
   Number.isInteger(expense.amount) &&
-  (expense.currency === "CNY" ? Number.isInteger(expense.originalAmount) : isYen(expense)) &&
+  currencies.includes(expense.currency) &&
+  (expense.currency === base ? expense.originalAmount === null : Number.isInteger(expense.originalAmount)) &&
   Number.isInteger(expense.categoryId) &&
   typeof expense.spentOn === "string" &&
   /^\d{4}-\d{2}-\d{2}$/.test(expense.spentOn) &&
@@ -171,7 +174,7 @@ const isEntry = (expense, requestId) =>
 
 // What a 409 says about a request, whichever call it answers. A conflict must
 // name the entry stored under the requestId, or null when there is none.
-function classifyConflict({ error, expense }, requestId) {
+function classifyConflict({ error, expense }, requestId, base) {
   switch (error?.code) {
     case "member_mismatch":
       return "member";
@@ -180,7 +183,7 @@ function classifyConflict({ error, expense }, requestId) {
     case "request_abandoned":
       return "abandoned";
     case "request_id_conflict":
-      return expense === null || isEntry(expense, requestId) ? "conflict" : "unknown";
+      return expense === null || isEntry(expense, requestId, base) ? "conflict" : "unknown";
     default:
       return "unknown";
   }
@@ -206,7 +209,7 @@ const kRejections = new Set([
 //   abandoned  the request was given up; it can never be stored
 //   signin     the Access session is over; the outcome counts as unknown
 //   unknown    the entry may or may not be stored
-export function classifyReply({ status, body }, requestId) {
+export function classifyReply({ status, body }, requestId, base = baseCurrency) {
   if (status === 401) {
     return "signin";
   }
@@ -216,7 +219,7 @@ export function classifyReply({ status, body }, requestId) {
   }
 
   if (status === 200 || status === 201) {
-    return isEntry(body, requestId) ? "confirmed" : "unknown";
+    return isEntry(body, requestId, base) ? "confirmed" : "unknown";
   }
 
   const code = body.error?.code;
@@ -226,7 +229,7 @@ export function classifyReply({ status, body }, requestId) {
   }
 
   if (status === 409) {
-    return classifyConflict(body, requestId);
+    return classifyConflict(body, requestId, base);
   }
 
   return status === 503 && code === "unavailable" ? "unwritten" : "unknown";
@@ -235,13 +238,13 @@ export function classifyReply({ status, body }, requestId) {
 // The server finds an entry by its requestId alone, so one stored for another
 // request would look like this one. Text is left out, since the server
 // normalizes it, and so is an entry edited since.
-function classifyStored(expense, request) {
-  if (!isEntry(expense, request.requestId)) {
+function classifyStored(expense, request, base) {
+  if (!isEntry(expense, request.requestId, base)) {
     return "unknown";
   }
 
   const isOther =
-    expense.currency !== (request.currency ?? "JPY") ||
+    expense.currency !== (request.currency ?? base) ||
     enteredAmount(expense) !== request.amount ||
     expense.eventId !== (request.eventId ?? null) ||
     ["categoryId", "spentOn"].some((field) => expense[field] !== request[field]);
@@ -250,7 +253,7 @@ function classifyStored(expense, request) {
 
 // What the answer to giving up a request, given as its parsed body, proves: it is
 // abandoned, or was stored before.
-export function classifyAbandon({ status, body }, request) {
+export function classifyAbandon({ status, body }, request, base = baseCurrency) {
   if (status === 401) {
     return "signin";
   }
@@ -263,29 +266,30 @@ export function classifyAbandon({ status, body }, request) {
     return body.status === "abandoned"
       ? "abandoned"
       : body.status === "stored"
-        ? classifyStored(body.expense, request)
+        ? classifyStored(body.expense, request, base)
         : "unknown";
   }
 
-  return status === 409 ? classifyConflict(body, request.requestId) : "unknown";
+  return status === 409 ? classifyConflict(body, request.requestId, base) : "unknown";
 }
 
 // A typed amount, or null when it is not one the ledger takes. Input methods
 // may give full-width digits. Commas may only group thousands: dropping others
 // would read 1,50 as 150.
-export function parseAmount(text, max = kMaxAmount) {
-  const match = /^¥?\s*([1-9]\d*|[1-9]\d{0,2}(,\d{3})+)$/.exec(text.normalize("NFKC").trim());
-  const amount = match === null ? NaN : Number(match[1].replaceAll(",", ""));
-  return amount <= max ? amount : null;
+export function parseAmount(text, max, currency = baseCurrency) {
+  let value = text.normalize("NFKC").trim();
+  if (currency === "CNY") value = value.replace(/^(?:CN)?¥\s*/, "").replace(/\s*元?$/, "");
+  else if (value.startsWith(currencySymbol(currency))) value = value.slice(1).trimStart();
+  if (!/^(?:0|[1-9]\d*|[1-9]\d{0,2}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(value)) return null;
+  if (!hasDecimals(currency) && value.includes(".")) return null;
+  const amount = amountOf({ digits: value.replaceAll(",", ""), currency });
+  return amount > 0 && amount <= (max ?? maxEnteredAmount(currency)) ? amount : null;
 }
 
-export const parseBudget = (text) => (text.normalize("NFKC").trim() === "0" ? 0 : parseAmount(text, kMaxBudget));
-
-// A sum of yuan like that, in fen.
-export function parseFen(text) {
-  const match = /^¥?\s*((?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?)\s*元?$/.exec(text.normalize("NFKC").trim());
-  const fen = match === null ? NaN : Math.round(Number(match[1].replaceAll(",", "")) * 100);
-  return fen > 0 && fen <= kMaxYuan * 100 ? fen : null;
+export function parseBudget(text, currency = baseCurrency) {
+  const value = text.normalize("NFKC").trim();
+  if (value === "0" || (hasDecimals(currency) && /^0\.00?$/.test(value))) return 0;
+  return parseAmount(value, kMaxBudget, currency);
 }
 
 export const isSameContent = (expense, content) =>
@@ -296,9 +300,9 @@ export const isSameContent = (expense, content) =>
 
 // A conflict or a later read can settle an unanswered change. Only the very
 // next version in the requested state counts as success.
-export function classifyVersion(expense, before, kind, wanted) {
+export function classifyVersion(expense, before, kind, wanted, base = baseCurrency) {
   if (
-    !isEntry(expense, before.requestId) ||
+    !isEntry(expense, before.requestId, base) ||
     expense.id !== before.id ||
     !Number.isInteger(expense.version) ||
     typeof expense.note !== "string"
@@ -312,12 +316,12 @@ export function classifyVersion(expense, before, kind, wanted) {
   return done ? "done" : "changed";
 }
 
-export function classifyChange(reply, before, kind, wanted) {
+export function classifyChange(reply, before, kind, wanted, base = baseCurrency) {
   const { status, body } = reply;
   const code = body?.error?.code;
 
   if (status === 200) {
-    return classifyVersion(body, before, kind, wanted) === "done" ? "done" : "unknown";
+    return classifyVersion(body, before, kind, wanted, base) === "done" ? "done" : "unknown";
   }
 
   if (status === 404 && code === "not_found") {
@@ -325,11 +329,11 @@ export function classifyChange(reply, before, kind, wanted) {
   }
 
   if (status === 409 && code === "version_conflict") {
-    return classifyVersion(body.expense, before, kind, wanted);
+    return classifyVersion(body.expense, before, kind, wanted, base);
   }
 
   // A creation or an answer about a request ID never settles a versioned edit.
-  const outcome = classifyReply(reply, before.requestId);
+  const outcome = classifyReply(reply, before.requestId, base);
   return ["confirmed", "abandoned", "conflict"].includes(outcome) ? "unknown" : outcome;
 }
 
@@ -337,7 +341,7 @@ export function describeBalance(summary) {
   const { available, spent, remaining } = summary;
   return {
     label: remaining < 0 ? t.overview.short : t.overview.left,
-    amount: yen(remaining),
+    amount: money(remaining),
     isShort: remaining < 0,
     progress: available > 0 && spent >= 0 ? Math.min(spent / available, 1) : null,
   };
@@ -357,11 +361,11 @@ export function describeSum({ month, carryover, base, spent, remaining }, adjust
         result: t.overview[isShort ? "shortOf" : "leftOf"](nameOf(0), nameOf(1)),
       };
   return [
-    [names.before, yen(carryover)],
-    [names.base, signedYen(base)],
-    ...adjustments.map(({ reason, amount }) => [t.overview.adjustment(reason), signedYen(amount)]),
-    [t.overview.spent, signedYen(-spent)],
-    [names.result, yen(remaining)],
+    [names.before, money(carryover)],
+    [names.base, signedMoney(base)],
+    ...adjustments.map(({ reason, amount }) => [t.overview.adjustment(reason), signedMoney(amount)]),
+    [t.overview.spent, signedMoney(-spent)],
+    [names.result, money(remaining)],
   ];
 }
 

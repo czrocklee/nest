@@ -57,7 +57,7 @@ namespace nest
   public:
     explicit BudgetStore(SQLite::Database& connection) noexcept;
 
-    Result<BudgetChanges> read() const;
+    Result<BudgetChanges> read(std::string_view expectedEpoch = {}) const;
 
     // Both refuse a stale epoch first, then a stale revision
     // (BudgetRevisionConflict), then an edit the ledger does not allow.

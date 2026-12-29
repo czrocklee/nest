@@ -29,10 +29,12 @@ namespace nest::test
   class LedgerFixture final
   {
   public:
-    explicit LedgerFixture(std::chrono::year_month const startMonth)
+    explicit LedgerFixture(std::chrono::year_month const startMonth, Currency const currency = Currency::Jpy)
     {
       auto const res = LedgerStore{connection()}.setup(
-        LedgerSetupRequest{.startMonth = startMonth, .initialBudget = 100'000, .actor = kActor}, startMonth);
+        LedgerSetupRequest{
+          .startMonth = startMonth, .initialBudget = 100'000, .actor = kActor, .baseCurrency = currency},
+        startMonth);
 
       if (!res)
       {

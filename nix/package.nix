@@ -21,19 +21,7 @@ in
     pname = "nest";
     version = "0.1.0";
 
-    src = lib.fileset.toSource {
-      root = ../.;
-      fileset = lib.fileset.unions [
-        ../CMakeLists.txt
-        ../LICENSE
-        ../asset/brand/LICENSE.txt
-        ../include
-        ../lib
-        ../app
-        ../web
-        ../test
-      ];
-    };
+    src = import ./sources.nix lib [../CMakeLists.txt];
 
     strictDeps = true;
 

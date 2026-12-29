@@ -54,7 +54,7 @@ namespace nest::admin
         continue;
       }
 
-      if (token != "--time-zone" && !std::ranges::contains(kRequiredFlags, token))
+      if (token != "--time-zone" && token != "--currency" && !std::ranges::contains(kRequiredFlags, token))
       {
         return makeError(Error::Code::InvalidInput, std::format("unknown option {}", token));
       }
@@ -101,6 +101,16 @@ namespace nest::admin
       options.timeZone = values["--time-zone"];
     }
 
+    if (values.contains("--currency"))
+    {
+      auto const optCurrency = parseCurrency(values["--currency"]);
+      if (!optCurrency)
+      {
+        return makeError(Error::Code::InvalidInput, "--currency must be USD, EUR, GBP, JPY or CNY");
+      }
+      options.baseCurrency = *optCurrency;
+    }
+
     auto const optStartMonth = parseMonth(values["--start-month"]);
 
     if (!optStartMonth)
@@ -123,6 +133,10 @@ namespace nest::admin
 
   std::string_view adminUsage() noexcept
   {
-    return "usage: nest-admin --db PATH [--time-zone NAME] setup --start-month YYYY-MM --budget YEN --actor EMAIL\n";
+    return "usage: nest-admin --db PATH [--time-zone NAME] setup --start-month YYYY-MM --budget MINOR_UNITS "
+           "[--currency USD|EUR|GBP|JPY|CNY] --actor EMAIL\n"
+           "The ledger currency defaults to JPY and cannot be changed after setup.\n"
+           "Enter the monthly budget in whole yen for JPY or hundredths for other currencies.\n"
+           "The time zone defaults to Asia/Tokyo.\n";
   }
 } // namespace nest::admin

@@ -43,6 +43,7 @@ TEST_CASE("readAuditPage - the latest command comes first, and recording only on
 
   auto const changes = nest::readAuditPage(ledger.connection(), {}, false);
   REQUIRE(changes.has_value());
+  CHECK(changes->optEpoch == ledger.epoch());
   CHECK(commandsOf(*changes) == std::vector<std::string>{"expense.delete", "ledger.setup"});
   CHECK_FALSE(changes->hasOlder);
 
@@ -84,7 +85,12 @@ TEST_CASE("readAuditPage - pages follow each other without a gap")
   CHECK(second->entries.back().command == "ledger.setup");
   CHECK_FALSE(second->hasOlder);
 
+  // A restore changes the ledger epoch without changing the setup audit entry.
+  auto const restoredEpoch = nest::test::requestId(999);
+  REQUIRE(restoredEpoch != ledger.epoch());
+  ledger.connection().exec("UPDATE ledger SET epoch = '" + restoredEpoch + "'");
   auto const none = nest::readAuditPage(ledger.connection(), second->entries.back().id, true);
   REQUIRE(none.has_value());
   CHECK(none->entries.empty());
+  CHECK(none->optEpoch == restoredEpoch);
 }

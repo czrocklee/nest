@@ -3,7 +3,7 @@
 
 import { $, action, element, listItem, redraw } from "./dom.js";
 import { showOnly } from "./entries.js";
-import { describeBalance, describeSum, groupSpending, shiftMonth, yen } from "./entry.js";
+import { baseCurrency, currencySymbol, describeBalance, describeSum, groupSpending, shiftMonth, money } from "./entry.js";
 import { icon } from "./icons.js";
 import { app, categoryOf, page } from "./page.js";
 import { longMonth, shortMonth, t } from "./text.js";
@@ -14,7 +14,7 @@ export function renderBalance(summary) {
   $("remaining").classList.toggle("warn", view.isShort);
   $("remaining").style.setProperty("--digits", view.amount.length);
   const month = t.overview.spentIn(shortMonth(summary.month));
-  $("spent").replaceChildren(element("span", "label", month), " ", element("span", "", yen(summary.spent)));
+  $("spent").replaceChildren(element("span", "label", month), " ", element("span", "", money(summary.spent)));
 }
 
 function renderHero(summary, isCurrent) {
@@ -25,13 +25,15 @@ function renderHero(summary, isCurrent) {
   $("hero-label").textContent = isCurrent
     ? t.overview[view.isShort ? "shortIn" : "leftIn"](month)
     : t.overview[view.isShort ? "shortOf" : "leftOf"](month, shortMonth(shiftMonth(summary.month, 1)));
-  $("hero-amount").textContent = view.amount;
+  const unit = currencySymbol(baseCurrency);
+  const [before, after] = view.amount.split(unit);
+  $("hero-amount").replaceChildren(before, element("span", "unit", unit), after);
   $("hero-amount").style.setProperty("--digits", view.amount.length);
   $("progress").hidden = view.progress === null;
   $("progress").classList.toggle("over", view.isShort);
   $("progress").firstElementChild.style.width = `${(view.progress ?? 0) * 100}%`;
-  $("hero-spent").replaceChildren(t.overview.spent, " ", element("b", "", yen(summary.spent)));
-  $("hero-available").replaceChildren(t.overview.available, " ", element("b", "", yen(summary.available)));
+  $("hero-spent").replaceChildren(t.overview.spent, " ", element("b", "", money(summary.spent)));
+  $("hero-available").replaceChildren(t.overview.available, " ", element("b", "", money(summary.available)));
 }
 
 // The latest months side by side, each with its budget. A tap lists that month.
@@ -40,11 +42,11 @@ export function renderTrend(months, listed) {
   $("trend").hidden = months.length < 2; // nothing to compare
   const top = Math.max(1, ...months.flatMap(({ base, spent }) => [base, spent]));
   const heightOf = (amount) => `${(Math.max(amount, 0) / top) * 100}%`;
-  redraw("months", months, () =>
+  redraw("months", [months, baseCurrency], () =>
     months.map(({ month, base, spent }) => {
       const button = action("", () => app.listMonth(month));
       button.dataset.month = month;
-      button.setAttribute("aria-label", t.trend.month(longMonth(month), yen(spent), yen(base)));
+      button.setAttribute("aria-label", t.trend.month(longMonth(month), money(spent), money(base)));
       const plot = element("span", "plot");
       plot.append(element("span", "bar"), element("span", "budget"));
       plot.firstElementChild.style.height = heightOf(spent);
@@ -73,7 +75,7 @@ let opened = { month: null, rows: new Set() };
 const makeFigures = ({ count, amount }) => [
   element("span", "count", t.overview.count(count)),
   " ",
-  element("span", "yen", yen(amount)),
+  element("span", "money", money(amount)),
 ];
 
 // A row that opens what it is made of. It stays where it is, and so do those
@@ -124,7 +126,7 @@ function makeSpending(groups) {
   };
 
   // The bars compare only if they all have the same room.
-  $("spending").style.setProperty("--yen", `${Math.max(...groups.map(({ amount }) => yen(amount).length))}ch`);
+  $("spending").style.setProperty("--money", `${Math.max(...groups.map(({ amount }) => money(amount).length))}ch`);
   const rows = groups.map(makeCategory);
   if (rows.length > kMostRows) {
     const rest = groups.slice(kMostRows - 1);
@@ -143,7 +145,7 @@ export function renderOverview({ summary, expenses, adjustments }, isCurrent) {
   }
 
   renderHero(summary, isCurrent);
-  $("trend-budget").textContent = `${t.trend.budget} ${yen(summary.base)}`;
+  $("trend-budget").textContent = `${t.trend.budget} ${money(summary.base)}`;
   $("sum").replaceChildren(
     ...describeSum(summary, adjustments, isCurrent).flatMap(([name, amount]) => [
       element("dt", "", name),

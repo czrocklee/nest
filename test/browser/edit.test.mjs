@@ -241,7 +241,7 @@ test("an open dialog writes nothing once the page must be loaded again", async (
   await page.openEntry("¥150");
   await page.fill({ note: "my note" });
   await page.says("没能及时读写");
-  await page.statusSays("请重新加载");
+  await page.statusSays("请先记下未保存的内容，再重新加载核对");
   assert.ok(await page.isDisabled("editor-save"));
   assert.ok(await page.isDisabled("editor-remove"));
   assert.equal(await page.value("editor-note"), "my note");
@@ -312,7 +312,7 @@ test("a refused change writes nothing and says why", async (t) => {
   await page.statusSays("暂时不可用");
   gateway.signOut();
   await page.tapEditor("保存");
-  await page.statusSays("登录已过期");
+  await page.statusSays("登录已过期，这次没有保存。请先记下未保存的内容，再关闭");
   await page.tapEditor("关闭");
   await page.confirmDiscard();
   await page.closed();

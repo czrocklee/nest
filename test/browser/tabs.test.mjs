@@ -38,15 +38,19 @@ test("confirmation of a send settled elsewhere leaves the next entry's notice al
   await next.release();
 });
 
-test("an entry of another tab shows here and is sent from here", async (t) => {
+test("an entry from an older tab is displayed in yen and retried byte for byte", async (t) => {
   const { app, page, gateway } = await start(t);
   gateway.lose(send);
   await page.addElsewhere(33);
-  await page.comeBack();
+  const [original] = await page.waiting();
+  await gateway.asks(send, () => page.comeBack());
   await page.waits(1);
+  await page.tap("#unsent");
+  await page.shows("waiting", "¥33");
   gateway.heal();
   await page.reconnect();
   await page.says("已补上");
+  assert.equal(gateway.sent(send).at(-1).body, original.body);
   assert.equal(app.count(33), 1);
 });
 
@@ -61,7 +65,7 @@ test("an older tab that sends a new ledger's entry still checks it for a duplica
   await page.says("已补上");
   await ledger.release();
   await page.listHas(2);
-  assert.equal(await page.text("checks"), "1 笔待核对 · ¥480");
+  assert.equal(await page.text("checks"), "1 组待核对 · ¥480");
 });
 
 test("an entry that was settled in another tab is neither given up nor given back", async (t) => {

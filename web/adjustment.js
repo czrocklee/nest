@@ -1,5 +1,5 @@
 import { $, kConflictMs } from "./dom.js";
-import { groupDigits, parseAmount, signedYen, todayInTokyo } from "./entry.js";
+import { digitsOf, groupDigits, parseAmount, signedMoney, ledgerDay } from "./entry.js";
 import { createDialog, kRefusals, lineOf, versionOutcome } from "./settings.js";
 import { t } from "./text.js";
 
@@ -14,7 +14,7 @@ const isAdjustment = (body) =>
   Number.isInteger(body.version) &&
   (body.deletedAt === null || typeof body.deletedAt === "string");
 
-const labelOf = ({ reason, amount }) => `${reason} ${signedYen(amount)}`;
+const labelOf = ({ reason, amount }, currency) => `${reason} ${signedMoney(amount, currency)}`;
 const isSame = (adjustment, content) =>
   ["amount", "reason", "madeOn"].every((field) => adjustment[field] === content[field]);
 
@@ -28,14 +28,14 @@ function matchEdit(now, { before, content, requestId }) {
 export const isStored = (now, edit) => matchEdit(now, edit) === "done";
 
 // The date is told only of what someone else may have changed.
-const stateOf = (adjustment) => `${adjustment.madeOn} ${labelOf(adjustment)}`;
+const stateOf = (adjustment, currency) => `${adjustment.madeOn} ${labelOf(adjustment, currency)}`;
 
 export function createAdjustment(host) {
   const { page } = host;
   const dialog = createDialog("adjustment", host, { describe, submit: () => save(typed()), tellAdded });
 
   function fill({ amount, reason, madeOn }) {
-    $("adjustment-amount").value = amount === 0 ? "" : groupDigits(String(Math.abs(amount)));
+    $("adjustment-amount").value = amount === 0 ? "" : groupDigits(digitsOf(amount, dialog.session.context.baseCurrency));
     $("adjustment-in").checked = amount >= 0;
     $("adjustment-out").checked = amount < 0;
     $("adjustment-reason").value = reason;
@@ -44,7 +44,8 @@ export function createAdjustment(host) {
   }
 
   const typed = () => ({
-    amount: ($("adjustment-out").checked ? -1 : 1) * parseAmount($("adjustment-amount").value, kMaxAdjustment),
+    amount: ($("adjustment-out").checked ? -1 : 1) *
+      parseAmount($("adjustment-amount").value, kMaxAdjustment, dialog.session.context.baseCurrency),
     reason: lineOf($("adjustment-reason").value),
     madeOn: $("adjustment-date").value,
   });
@@ -59,8 +60,8 @@ export function createAdjustment(host) {
     return dialog.describeEdit(typed(), isValid, isSame);
   }
 
-  function tellAdded(content, now) {
-    const label = labelOf(content);
+  function tellAdded(content, now, currency = "JPY") {
+    const label = labelOf(content, currency);
     if (now === null) {
       return [t.join(t.about(kRefusals.restored, label), t.adjustment.check), true];
     }
@@ -71,20 +72,20 @@ export function createAdjustment(host) {
     if (isSame(now, content)) {
       return [t.about(deleted ? t.adjustment.addedThenDeleted : t.adjustment.added, label), deleted];
     }
-    const reason = deleted ? t.adjustment.wasOther(stateOf(now)) : t.dialog.now(stateOf(now));
+    const state = stateOf(now, currency);
+    const reason = deleted ? t.adjustment.wasOther(state) : t.dialog.now(state);
     return [t.join(t.about(t.adjustment.other, label), reason), true];
   }
 
-  const refusalOf = (now, isNew) => now.deletedAt !== null
-    ? t.adjustment.gone
-    : t.adjustment[isNew ? "alreadyAdded" : "changed"](stateOf(now));
-
   async function save(content) {
-    const { target: before, requestId } = dialog.session;
+    const { target: before, requestId, context: { baseCurrency } } = dialog.session;
     const isNew = before === null;
+    const refusalOf = (now) => now.deletedAt !== null
+      ? t.adjustment.gone
+      : t.adjustment[isNew ? "alreadyAdded" : "changed"](stateOf(now, baseCurrency));
     const edit = { before, content, requestId };
     const answer = await dialog.sendEdit("/api/adjustments", content, {
-      label: labelOf(content ?? before),
+      label: labelOf(content ?? before, baseCurrency),
       read({ status, body }) {
         const now = status === 200 ? body : body?.adjustment;
         const isConflict = status === 409 && body?.error?.code === (isNew ? "request_id_conflict" : "version_conflict");
@@ -103,7 +104,7 @@ export function createAdjustment(host) {
         possible: isNew ? t.adjustment.maybeAdded : t.adjustment.maybeChanged,
         refused: isNew ? t.adjustment.notAdded : t.adjustment.notChanged,
         check: isKept ? t.adjustment.reopen : t.adjustment.check,
-        reason: !isNew && outcome === "changed" && refusalOf(now, isNew),
+        reason: !isNew && outcome === "changed" && refusalOf(now),
       });
       return;
     }
@@ -120,7 +121,7 @@ export function createAdjustment(host) {
     const say = content === null
       ? t.adjustment.removeAgain
       : isSame(now, content) ? t.dialog.asTyped : t.dialog.saveAgain;
-    dialog.session.status = say(refusalOf(now, isNew));
+    dialog.session.status = say(refusalOf(now));
     dialog.rest(kConflictMs);
     dialog.render();
   }
@@ -142,7 +143,7 @@ export function createAdjustment(host) {
         return;
       }
 
-      const blank = { amount: 0, reason: "", madeOn: todayInTokyo() };
+      const blank = { amount: 0, reason: "", madeOn: ledgerDay() };
       if (next === null) {
         fill(blank);
         dialog.end(t.adjustment.unreadable, "storage");

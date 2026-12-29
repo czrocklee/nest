@@ -26,8 +26,9 @@ int main(int argc, char** argv)
     return 2;
   }
 
-  auto rates =
-    nest::RateBook{[](std::chrono::year_month_day const day) { return nest::fetchRate(day, kRateTimeout); }, kRateRest};
+  auto rates = nest::RateBook{[](nest::CurrencyPair const pair, std::chrono::year_month_day const day)
+                              { return nest::fetchRate(pair, day, kRateTimeout); },
+                              kRateRest};
   return nest::server::runServer(
     *optionsRes,
     [teamDomain = optionsRes->accessTeamDomain] { return nest::fetchAccessKeys(teamDomain, kJwksTimeout); },

@@ -3,7 +3,7 @@
 // was previewed against, so sending it again can never apply it twice.
 
 import { $, action, element, listItem } from "./dom.js";
-import { groupDigits, parseBudget, shiftMonth, signedYen, todayInTokyo, yen } from "./entry.js";
+import { digitsOf, groupDigits, money, parseBudget, shiftMonth, signedMoney, ledgerDay } from "./entry.js";
 import { createDialog, kRefusals, outcomeOf, versionOutcome } from "./settings.js";
 import { longMonth, t } from "./text.js";
 
@@ -26,10 +26,9 @@ const isPreview = (body) =>
   Number.isInteger(body.deltaBase) &&
   Number.isInteger(body.deltaRemainingAsOf);
 
-const difference = (amount) => (amount === 0 ? t.budget.unchanged : signedYen(amount));
-
 // With absolute months, so it stays true however long it is on show.
-export function describePreview({ asOfMonth, affectedFrom, affectedUntil, deltaBase, deltaRemainingAsOf }) {
+export function describePreview({ asOfMonth, affectedFrom, affectedUntil, deltaBase, deltaRemainingAsOf }, currency) {
+  const difference = (amount) => (amount === 0 ? t.budget.unchanged : signedMoney(amount, currency));
   const last = affectedUntil === null ? null : shiftMonth(affectedUntil, -1);
   const range =
     last === null
@@ -40,8 +39,8 @@ export function describePreview({ asOfMonth, affectedFrom, affectedUntil, deltaB
   return t.budget.effect(range, difference(deltaBase), longMonth(asOfMonth), difference(deltaRemainingAsOf));
 }
 
-const nameOf = ({ month, amount }) =>
-  amount === null ? t.budget.removal(longMonth(month)) : t.budget.change(longMonth(month), yen(amount));
+const nameOf = ({ month, amount }, currency) =>
+  amount === null ? t.budget.removal(longMonth(month)) : t.budget.change(longMonth(month), money(amount, currency));
 
 const changeAt = (budget, month) => budget?.changes.find(({ effectiveMonth }) => effectiveMonth === month);
 
@@ -62,27 +61,28 @@ export function createBudget(host) {
   const typedMonth = () => $("budget-month").value.trim();
 
   function typed(month = typedMonth()) {
-    const amount = parseBudget($("budget-amount").value);
+    const amount = parseBudget($("budget-amount").value, dialog.session.context.baseCurrency);
     return isMonth(month) && month >= dialog.session.startMonth && amount !== null ? { month, amount } : null;
   }
 
   function makeRow({ effectiveMonth, amount, setBy, setByName }) {
+    const { baseCurrency } = dialog.session.context;
     const button = action("", () => {
       $("budget-month").value = effectiveMonth;
-      $("budget-amount").value = groupDigits(String(amount));
+      $("budget-amount").value = groupDigits(digitsOf(amount, baseCurrency));
       dialog.markClean();
       drop();
     });
     button.append(
       element("span", "", t.budget.since(longMonth(effectiveMonth))),
       element("span", "", setBy === page.me.email ? t.me : (setByName ?? "")),
-      element("span", "", yen(amount)),
+      element("span", "", money(amount, baseCurrency)),
     );
     return listItem(button);
   }
 
   function describe() {
-    const { budget, isBusy, isOver } = dialog.session;
+    const { budget, context, isBusy, isOver } = dialog.session;
     const edit = isOver ? null : dialog.session.edit;
     const month = typedMonth();
     const wanted = budget === null ? null : typed(month);
@@ -95,7 +95,7 @@ export function createBudget(host) {
       : {
           isPending,
           isReady: true,
-          label: edit.amount === null ? t.budget.confirmRemoval : t.budget.confirm(yen(edit.amount)),
+          label: edit.amount === null ? t.budget.confirmRemoval : t.budget.confirm(money(edit.amount, context.baseCurrency)),
         };
   }
 
@@ -132,7 +132,7 @@ export function createBudget(host) {
         month,
         amount,
         asOfMonth: reply.body.asOfMonth,
-        text: describePreview(reply.body),
+        text: describePreview(reply.body, dialog.session.context.baseCurrency),
       };
       dialog.rest(kPreviewMs);
     } else if (reply.body?.error?.code === "budget_revision_conflict" && isBudget(reply.body)) {
@@ -154,14 +154,14 @@ export function createBudget(host) {
   }
 
   async function confirm() {
-    const { budget, edit } = dialog.session;
+    const { budget, context, edit } = dialog.session;
     const { month, amount, asOfMonth } = edit;
     const isDeletion = amount === null;
     const path = `/api/budget-changes/${month}`;
     const expected = { expectedRevision: budget.revision, expectedAsOfMonth: asOfMonth };
     const answer = await dialog.send({
       key: budget.revision,
-      label: nameOf(edit),
+      label: nameOf(edit, context.baseCurrency),
       content: { month, amount },
       path: isDeletion ? `${path}?${new URLSearchParams(expected)}` : path,
       options: isDeletion
@@ -218,7 +218,7 @@ export function createBudget(host) {
   return {
     render: dialog.render,
     async open() {
-      const month = todayInTokyo().slice(0, 7);
+      const month = ledgerDay().slice(0, 7);
       const { startMonth } = page.ledger;
       dialog.open({ startMonth, budget: null, edit: null });
       $("budget-changes").replaceChildren();

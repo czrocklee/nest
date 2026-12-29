@@ -1,6 +1,6 @@
 // What the page knows, how it asks the server, and how it names what it has.
 
-import { daysBefore, entered, todayInTokyo, yen, yuan } from "./entry.js";
+import { baseCurrency, daysBefore, entered, money, ledgerDay, requestOf } from "./entry.js";
 import { longDay, shortDay, t } from "./text.js";
 
 export const kNoBills = { month: "", bills: [] };
@@ -43,6 +43,7 @@ export const app = {};
 const kSendTimeoutMs = 10_000;
 
 export class SignedOut extends Error {}
+export class LedgerChanged extends Error {}
 
 async function api(path, options = {}) {
   const response = await fetch(path, {
@@ -55,7 +56,7 @@ async function api(path, options = {}) {
   return { status: response.status, body: isJson ? await response.json() : null };
 }
 
-export async function read(path) {
+export async function read(path, expectedEpoch) {
   const reply = await api(path);
 
   if (reply.status === 401) {
@@ -66,7 +67,19 @@ export async function read(path) {
     throw new Error(reply.body?.error?.message ?? `HTTP ${reply.status}`);
   }
 
+  if (expectedEpoch !== undefined && reply.body.epoch !== expectedEpoch) {
+    if (reply.body.epoch === undefined) throw new Error("Missing ledger epoch");
+    throw new LedgerChanged();
+  }
   return reply.body;
+}
+
+// Only the caller knows whether this was still the latest request.
+export function refreshIfReplaced(error, isAgain = false) {
+  if (isAgain || !(error instanceof LedgerChanged)) return false;
+  app.ledgerReplaced();
+  app.refresh({ isAgain: true });
+  return true;
 }
 
 // Calls the server for an entry, or for what comes before every epoch; no usable
@@ -102,7 +115,7 @@ export function setActiveEvent(id) {
   } catch {}
 }
 
-export function activeEvent(spentOn = todayInTokyo()) {
+export function activeEvent(spentOn = ledgerDay()) {
   if (page.ledger?.status !== "active" || !page.me) return;
   const key = activeKey();
   if (choice.key !== key) {
@@ -111,7 +124,7 @@ export function activeEvent(spentOn = todayInTokyo()) {
   }
   const event = page.memories.events.get(choice.id);
   if (!event) return;
-  const today = todayInTokyo();
+  const today = ledgerDay();
   if (today > event.endsOn) setActiveEvent(null);
   else if (today >= event.startsOn && spentOn >= event.startsOn && spentOn <= event.endsOn) return event;
 }
@@ -126,33 +139,40 @@ export const nameOrId = (id) => nameOfCategory(id) ?? t.unknownCategory(id);
 
 export const recorderOf = ({ createdBy, createdByName }) => (createdBy === page.me.email ? t.me : createdByName);
 
-export function nameOfDay(date, today = todayInTokyo()) {
+export function nameOfDay(date, today = ledgerDay()) {
   return t.days.find((_, i) => date === daysBefore(today, i)) ?? shortDay(date);
 }
 
 // With its year unless that is the current one, for a list of more than a month.
-export function nameOfAnyDay(date, today = todayInTokyo()) {
+export function nameOfAnyDay(date, today = ledgerDay()) {
   return date.slice(0, 4) === today.slice(0, 4) ? nameOfDay(date, today) : longDay(date);
 }
 
-export const dayLabel = (date) => (date === todayInTokyo() ? t.days[0] : shortDay(date));
+export function dayLabel(date, entry) {
+  const { timeZone } = page.ledger?.epoch === entry.epoch ? page.ledger : entry;
+  return timeZone && date === ledgerDay(new Date(), timeZone) ? t.days[0] : shortDay(date);
+}
 
-export const labelFor = ({ spentOn, merchant, eventId }, categoryName, amount) =>
-  [dayLabel(spentOn), categoryName, merchant, eventTitle(eventId), amount].filter(Boolean).join(" ");
+export const labelFor = ({ spentOn, merchant, eventId }, categoryName, amount, entry) =>
+  [dayLabel(spentOn, entry), categoryName, merchant, eventTitle(eventId), amount].filter(Boolean).join(" ");
 
-export const isInYuan = ({ currency }) => currency === "CNY";
+export const isForeign = ({ currency }, base = baseCurrency) => currency !== base;
 
-// The amount of a recorded entry, with the yuan it came from.
-export const amountsOf = (expense) =>
-  `${yen(expense.amount)}${isInYuan(expense) ? t.aside(yuan(expense.originalAmount)) : ""}`;
+export const amountsOf = (expense, base = baseCurrency) =>
+  money(expense.amount, base) + (isForeign(expense, base) ? t.aside(money(expense.originalAmount, expense.currency)) : "");
 
 export function labelOf(entry) {
-  const request = JSON.parse(entry.body);
-  return labelFor(request, entry.categoryName, entered(request));
+  const request = requestOf(entry);
+  return labelFor(request, entry.categoryName, entered(request), entry);
 }
 
 // With the year, since the dialog may be about any.
-export const nameOf = (expense) =>
-  [expense.spentOn, nameOrId(expense.categoryId), expense.merchant, amountsOf(expense), eventTitle(expense.eventId), expense.note]
-    .filter(Boolean)
-    .join(" ");
+export const nameOf = (expense, { baseCurrency }) =>
+  [
+    expense.spentOn,
+    nameOrId(expense.categoryId),
+    expense.merchant,
+    amountsOf(expense, baseCurrency),
+    eventTitle(expense.eventId),
+    expense.note,
+  ].filter(Boolean).join(" ");

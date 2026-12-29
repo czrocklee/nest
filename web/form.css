@@ -13,7 +13,7 @@
   padding: 0;
   border: 0;
 }
-#entry:disabled :is(button, input) {
+#entry:disabled :is(button, input, select) {
   transition: opacity 0.15s 0.25s;
 }
 #categories {
@@ -191,6 +191,17 @@
   font-weight: 550;
   white-space: nowrap;
 }
+#when {
+  display: grid;
+  grid-auto-rows: 1fr;
+  height: 100%;
+  flex: none;
+}
+#show-days,
+#mark {
+  min-height: 24px;
+  justify-self: center;
+}
 #show-days::before {
   content: "";
   width: 13px;
@@ -202,14 +213,12 @@
 }
 #show-days.past,
 #show-days[aria-expanded="true"],
-#amount.refund,
-#amount.yuan #currency {
+#amount.refund {
   color: var(--green);
   font-weight: 700;
 }
 #mark {
-  flex: none;
-  min-height: 32px;
+  margin-bottom: 4px;
   padding: 0 9px;
   border: 0;
   border-radius: 999px;
@@ -219,10 +228,26 @@
   font-size: 12px;
   font-weight: 650;
 }
+#currency-code {
+  flex: none;
+  height: 36px;
+  padding-left: 5px;
+  border: 0;
+  border-radius: 12px;
+  color: var(--muted);
+  background-color: var(--soft);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+#currency-code.foreign {
+  background-color: color-mix(in srgb, var(--gold) 27%, var(--paper));
+  color: var(--warn);
+}
 #amount {
   display: flex;
+  flex: 1;
   align-items: center;
-  margin-left: auto;
   min-width: 0;
   white-space: nowrap;
   font-size: 36px;
@@ -233,45 +258,26 @@
 #amount.muted {
   color: color-mix(in srgb, var(--muted) 78%, var(--paper));
 }
-/* The switch comes first, but the symbol belongs beside the digits. */
 #currency {
-  order: -2;
+  margin-right: auto;
   min-width: 32px;
-  padding-right: 9px;
-  font-size: 0;
-  font-weight: 500;
   letter-spacing: normal;
 }
 #currency::before {
-  content: attr(data-unit) " ⇌";
-  font-size: 13px;
-}
-#amount.yuan #currency::before {
-  padding: 7px 9px;
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--gold) 27%, var(--paper));
-  color: var(--warn);
-}
-#amount.compact #currency::before {
   content: "⇌";
-  padding-inline: 4px;
+  font-size: 18px;
 }
-#amount::before,
+#amount-unit,
 #sign {
   position: relative;
   top: 0.17em;
   font-size: 0.62em;
   letter-spacing: -0.02em;
 }
-#sign {
-  order: -1;
-}
-#amount::before {
-  content: attr(data-symbol);
+#amount-unit {
   margin-right: 0.12em;
 }
-#amount.yuan:lang(zh)::before {
-  order: 1;
+#amount-unit:last-child {
   margin: 0 0 0 0.12em;
 }
 #days {
@@ -459,7 +465,6 @@
     --art: 25px;
     --tile-gap: 1px;
     --shop: 32px;
-    --figures: 48px;
   }
   #categories {
     margin-block: 4px;
@@ -488,16 +493,22 @@
     font-size: 12px;
   }
   #show-days,
-  #currency::before,
+  #currency-code,
   #days button,
   #date-field {
     font-size: 12px;
   }
-  #figures:has(#mark:not([hidden])) #show-days::before {
+  #figures {
+    gap: 4px;
+  }
+  #when:has(#mark:not([hidden])) #show-days::before {
     display: none;
   }
   #mark {
-    padding: 0 6px;
+    padding: 0 3px;
+  }
+  #currency-code {
+    padding-left: 2px;
   }
   #keypad button {
     border-radius: 12px;

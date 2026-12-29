@@ -99,7 +99,7 @@ namespace nest
 
       if (!edit.optAmount && !optExisting)
       {
-        return makeError(Error::Code::NotFound, "the budget does not change in this month");
+        return makeError(Error::Code::NotFound, "there is no budget change to delete for this month");
       }
 
       if (!edit.optAmount && !optPrevious)
@@ -134,15 +134,19 @@ namespace nest
   {
   }
 
-  Result<BudgetChanges> BudgetStore::read() const
+  Result<BudgetChanges> BudgetStore::read(std::string_view const expectedEpoch) const
   {
     try
     {
       auto const snapshot = SQLite::Transaction{_connection, SQLite::TransactionBehavior::DEFERRED};
-      auto ledger = SQLite::Statement{_connection, "SELECT budget_revision FROM ledger WHERE id = 1"};
+      auto ledger = SQLite::Statement{_connection, "SELECT budget_revision, epoch FROM ledger WHERE id = 1"};
       if (!ledger.executeStep())
       {
         return makeError(Error::Code::LedgerNotInitialized, "the ledger has not been set up");
+      }
+      if (!expectedEpoch.empty() && ledger.getColumn(1).getString() != expectedEpoch)
+      {
+        return makeError(Error::Code::LedgerRestored, "the ledger was restored after this page was loaded");
       }
       return readChanges(_connection, ledger.getColumn(0).getInt64());
     }

@@ -119,10 +119,47 @@ TEST_CASE("parseExpenseRequest - refuses wrong types, ranges, dates and text")
   checkRefused("merchant", std::string("a\0b", 3));
   checkRefused("note", "line\nbreak");
   checkRefused("note", std::string(201, 'x'));
-  checkRefused("currency", "USD");
+  checkRefused("currency", "XXX");
   checkRefused("currency", "cny");
   checkRefused("currency", nullptr);
   checkRefused("extra", 1);
+}
+
+TEST_CASE("the same currency can be a local bill or a foreign payment, depending on the ledger")
+{
+  auto body = validBody();
+  body["merchant"] = "Gym";
+  body["billId"] = 7;
+  auto const local = nest::server::parseExpenseRequest(body.dump(), nest::Currency::Usd);
+  REQUIRE(local.has_value());
+  CHECK(local->currency == nest::Currency::Usd);
+  body["currency"] = "USD";
+  CHECK(nest::server::parseExpenseRequest(body.dump(), nest::Currency::Usd).has_value());
+  CHECK_FALSE(nest::server::parseExpenseRequest(body.dump(), nest::Currency::Eur).has_value());
+  body.erase("billId");
+  body["amount"] = 10'000'001;
+  CHECK_FALSE(nest::server::parseExpenseRequest(body.dump(), nest::Currency::Usd).has_value());
+  CHECK(nest::server::parseExpenseRequest(body.dump(), nest::Currency::Eur).has_value());
+  body["currency"] = "JPY";
+  CHECK_FALSE(nest::server::parseExpenseRequest(body.dump(), nest::Currency::Eur).has_value());
+}
+
+TEST_CASE("without a matching ledger only explicit non-yen payments can exceed the base limit")
+{
+  auto body = validBody();
+  body["amount"] = 10'000'001;
+  CHECK_FALSE(nest::server::parseExpenseRequest(body.dump(), std::nullopt).has_value());
+  body["currency"] = "JPY";
+  CHECK_FALSE(nest::server::parseExpenseRequest(body.dump(), std::nullopt).has_value());
+  body["currency"] = "USD";
+  body["merchant"] = "Gym";
+  body["billId"] = 7;
+  CHECK_FALSE(nest::server::parseExpenseRequest(body.dump(), std::nullopt).has_value());
+  body.erase("billId");
+  body["amount"] = -50'000'000;
+  CHECK(nest::server::parseExpenseRequest(body.dump(), std::nullopt).has_value());
+  body["amount"] = -50'000'001;
+  CHECK_FALSE(nest::server::parseExpenseRequest(body.dump(), std::nullopt).has_value());
 }
 
 TEST_CASE("parseExpenseRequest - refuses malformed bodies")
@@ -300,14 +337,14 @@ TEST_CASE("ExpenseRequest - a bill has a merchant, and an amount or a skipped mo
 {
   auto const parse = [](nlohmann::json const& changes)
   {
-    auto body = nlohmann::json{{"categoryId", 9}, {"merchant", " 东京电力 "}};
+    auto body = nlohmann::json{{"categoryId", 9}, {"merchant", " 供电公司 "}};
     body.update(changes);
     return nest::server::parseBillPut(body.dump());
   };
   auto const plainRes = parse(nlohmann::json::object());
   REQUIRE(plainRes.has_value());
   CHECK(plainRes->categoryId == 9);
-  CHECK(plainRes->merchant == "东京电力");
+  CHECK(plainRes->merchant == "供电公司");
   CHECK_FALSE(plainRes->optAmount.has_value());
   CHECK_FALSE(plainRes->optSkippedMonth.has_value());
   CHECK(parse({{"amount", nullptr}, {"skippedMonth", nullptr}}).has_value());

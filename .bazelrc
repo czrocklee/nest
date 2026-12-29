@@ -1,0 +1,9 @@
+common --lockfile_mode=error
+common --repo_env=PATH
+common --repo_env=GIT_SSL_CAINFO
+build --repo_env=CC
+build --repo_env=NEST_SDK
+build --repo_env=NEST_TEST_SDK
+build --action_env=PATH
+test --test_env=PATH
+test --test_output=errors

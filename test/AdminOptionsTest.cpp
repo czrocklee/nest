@@ -40,6 +40,31 @@ TEST_CASE("parseAdminOptions - accepts a complete setup command in any flag orde
   CHECK(res->initialBudget == 100'000);
   CHECK(res->actor == "a@example.test");
   CHECK(res->timeZone == "Asia/Tokyo");
+  CHECK(res->baseCurrency == nest::Currency::Jpy);
+}
+
+TEST_CASE("parseAdminOptions - the budget is already in minor units of the chosen currency")
+{
+  auto const setup = [](char const* code)
+  {
+    return parse({"--db",
+                  "x.sqlite",
+                  "setup",
+                  "--start-month",
+                  "2027-01",
+                  "--currency",
+                  code,
+                  "--budget",
+                  "12345",
+                  "--actor",
+                  "a"});
+  };
+  auto const res = setup("GBP");
+  REQUIRE(res.has_value());
+  CHECK(res->initialBudget == 12345);
+  CHECK(res->baseCurrency == nest::Currency::Gbp);
+  requireInputError(setup("gbp"));
+  requireInputError(setup("XXX"));
 }
 
 TEST_CASE("parseAdminOptions - unknown options are rejected instead of ignored")

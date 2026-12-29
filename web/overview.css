@@ -84,9 +84,10 @@
   letter-spacing: -0.04em;
   line-height: 1.1;
 }
-#hero:not(.short) #hero-amount::first-letter {
+#hero-amount .unit {
   font-size: 0.62em;
-  letter-spacing: 0.1em;
+  letter-spacing: normal;
+  margin-inline: 0.08em;
 }
 #hero.short :is(#hero-label, #hero-amount) {
   color: #ffb884;
@@ -330,14 +331,14 @@
   font-size: 12px;
   text-align: right;
 }
-#spending .yen {
-  min-width: clamp(6ch, var(--yen), 42%);
+#spending .money {
+  min-width: clamp(6ch, var(--money), 42%);
   max-width: 42%;
   overflow-wrap: anywhere;
   text-align: right;
   font-weight: 650;
 }
-#spending summary .yen {
+#spending summary .money {
   font-size: 14px;
 }
 #spending .rest > summary {

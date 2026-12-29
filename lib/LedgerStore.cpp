@@ -24,6 +24,7 @@ namespace nest
       std::string startMonth{};
       std::int64_t initialBudget = 0;
       std::string epoch{};
+      std::string baseCurrency{};
     };
 
     LedgerStatus statusFor(std::chrono::year_month const startMonth, std::chrono::year_month const currentMonth)
@@ -46,7 +47,7 @@ namespace nest
   {
     try
     {
-      auto query = SQLite::Statement{_connection, "SELECT start_month, epoch FROM ledger WHERE id = 1"};
+      auto query = SQLite::Statement{_connection, "SELECT start_month, epoch, base_currency FROM ledger WHERE id = 1"};
 
       if (!query.executeStep())
       {
@@ -60,10 +61,17 @@ namespace nest
         return makeError(Error::Code::Storage, "ledger.start_month is not a valid month");
       }
 
+      auto const optBaseCurrency = parseCurrency(query.getColumn(2).getString());
+      if (!optBaseCurrency)
+      {
+        return makeError(Error::Code::Storage, "ledger.base_currency is not a supported currency");
+      }
+
       return LedgerState{
         .status = statusFor(*optStartMonth, currentMonth),
         .optStartMonth = optStartMonth,
         .optEpoch = query.getColumn(1).getString(),
+        .baseCurrency = *optBaseCurrency,
       };
     }
     catch (SQLite::Exception const& exception)
@@ -120,9 +128,11 @@ namespace nest
       auto const at = formatTimestamp(request.requestedAt);
       auto const epoch = generateUuid();
 
+      auto const baseCurrency = std::string{currencyName(request.baseCurrency)};
       auto insertLedger = SQLite::Statement{
-        _connection, "INSERT INTO ledger (id, start_month, epoch, created_by, created_at) VALUES (1, ?, ?, ?, ?)"};
-      SQLite::bind(insertLedger, startMonth, epoch, request.actor, at);
+        _connection,
+        "INSERT INTO ledger (id, start_month, epoch, created_by, created_at, base_currency) VALUES (1, ?, ?, ?, ?, ?)"};
+      SQLite::bind(insertLedger, startMonth, epoch, request.actor, at, baseCurrency);
       insertLedger.exec();
 
       auto insertBudget = SQLite::Statement{
@@ -130,16 +140,19 @@ namespace nest
       SQLite::bind(insertBudget, startMonth, request.initialBudget, request.actor, at);
       insertBudget.exec();
 
-      auto const audit = detail::AuditRecord<LedgerSetupRecord>{
-        .command = "ledger.setup",
-        .entityId = "1",
-        .optAfter =
-          LedgerSetupRecord{.startMonth = startMonth, .initialBudget = request.initialBudget, .epoch = epoch}};
+      auto const audit =
+        detail::AuditRecord<LedgerSetupRecord>{.command = "ledger.setup",
+                                               .entityId = "1",
+                                               .optAfter = LedgerSetupRecord{.startMonth = startMonth,
+                                                                             .initialBudget = request.initialBudget,
+                                                                             .epoch = epoch,
+                                                                             .baseCurrency = baseCurrency}};
 
       return transaction.commit(audit,
                                 LedgerState{.status = statusFor(request.startMonth, currentMonth),
                                             .optStartMonth = request.startMonth,
-                                            .optEpoch = epoch});
+                                            .optEpoch = epoch,
+                                            .baseCurrency = request.baseCurrency});
     }
     catch (SQLite::Exception const& exception)
     {
@@ -222,12 +235,23 @@ namespace nest::detail
     return query.executeStep() ? Result<>{} : makeError(Error::Code::InvalidInput, "categoryId names no category");
   }
 
-  Result<std::chrono::year_month> checkLedgerMonth(SQLite::Database& connection,
-                                                   std::chrono::year_month const month,
-                                                   std::chrono::year_month const currentMonth)
+  std::optional<std::string> readEpoch(SQLite::Database& connection)
   {
-    return LedgerStore{connection}
-      .read(currentMonth)
-      .and_then([&](LedgerState const& state) { return requireLedgerMonth(state, month, currentMonth); });
+    auto query = SQLite::Statement{connection, "SELECT epoch FROM ledger WHERE id = 1"};
+    return query.executeStep() ? std::optional{query.getColumn(0).getString()} : std::nullopt;
+  }
+
+  Result<std::string> epochForMonth(SQLite::Database& connection,
+                                    std::chrono::year_month const month,
+                                    std::chrono::year_month const currentMonth)
+  {
+    auto const stateRes = LedgerStore{connection}.read(currentMonth);
+    auto const monthRes =
+      stateRes.and_then([&](LedgerState const& state) { return requireLedgerMonth(state, month, currentMonth); });
+    if (!monthRes)
+    {
+      return std::unexpected(monthRes.error());
+    }
+    return *stateRes->optEpoch;
   }
 } // namespace nest::detail

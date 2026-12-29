@@ -244,7 +244,7 @@ namespace nest::server
     template<typename Draft>
     Result<Draft> parseDraft(std::string_view const text,
                              std::initializer_list<std::string_view> const fields,
-                             Result<Draft> (*read)(Json const&, Draft))
+                             auto const& read)
     {
       auto const bodyRes = parseObject(text, fields);
       if (!bodyRes)
@@ -263,7 +263,7 @@ namespace nest::server
     template<typename Update>
     Result<Update> parseUpdate(std::string_view const text,
                                std::initializer_list<std::string_view> const fields,
-                               Result<Update> (*read)(Json const&, Update))
+                               auto const& read)
     {
       auto const bodyRes = parseObject(text, fields);
       if (!bodyRes)
@@ -279,20 +279,35 @@ namespace nest::server
       return read(*bodyRes, Update{.version = *versionRes});
     }
 
-    template<typename Content>
-    Result<Content> readExpense(Json const& body, Content content)
+    Result<Currency> currencyField(Json const& body, char const* const field, Currency const fallback)
     {
-      if (auto const it = body.find("currency"); it != body.end())
+      if (!body.contains(field))
       {
-        if (*it != "JPY" && *it != "CNY")
-        {
-          return invalid("currency must be \"JPY\" or \"CNY\"");
-        }
-
-        content.currency = *it == "CNY" ? Currency::Cny : Currency::Jpy;
+        return fallback;
       }
+      auto const textRes = stringField(body, field);
+      auto const optCurrency = textRes ? parseCurrency(*textRes) : std::nullopt;
+      if (!optCurrency)
+      {
+        return invalid(std::format("{} must be USD, EUR, GBP, JPY or CNY", field));
+      }
+      return *optCurrency;
+    }
 
-      auto const amountRes = signedAmount(body, content.currency == Currency::Cny ? kMaxCnyAmount : kMaxExpenseAmount);
+    template<typename Content>
+    Result<Content> readExpense(Json const& body, Content content, std::optional<Currency> const optBase)
+    {
+      // With no matching ledger, only bills, omitted currency and explicit yen
+      // always have the lower limit. Every other currency could be foreign.
+      auto const base = optBase.value_or(Currency::Jpy);
+      auto const currencyRes = currencyField(body, "currency", base);
+      if (!currencyRes)
+      {
+        return std::unexpected(currencyRes.error());
+      }
+      content.currency = *currencyRes;
+      auto const limit = body.contains("billId") ? kMaxExpenseAmount : maxEnteredAmount(content.currency, base);
+      auto const amountRes = signedAmount(body, limit);
 
       if (!amountRes)
       {
@@ -347,19 +362,19 @@ namespace nest::server
       return content;
     }
 
-    Result<ExpenseDraft> readExpenseDraft(Json const& body, ExpenseDraft draft)
+    Result<ExpenseDraft> readExpenseDraft(Json const& body, ExpenseDraft draft, std::optional<Currency> const optBase)
     {
-      auto draftRes = readExpense(body, std::move(draft));
+      auto draftRes = readExpense(body, std::move(draft), optBase);
       if (!draftRes || !body.contains("billId"))
       {
         return draftRes;
       }
 
       auto const idRes = integerField(body, "billId");
-      if (!idRes || *idRes <= 0 || draftRes->currency != Currency::Jpy || draftRes->amount < 0 ||
+      if (!idRes || *idRes <= 0 || (optBase && draftRes->currency != *optBase) || draftRes->amount < 0 ||
           !draftRes->optMerchant)
       {
-        return invalid("a bill needs a positive billId, a merchant and a positive amount in yen");
+        return invalid("a bill needs a positive billId, a merchant and a positive amount in the ledger currency");
       }
       draftRes->optBillId = *idRes;
       return draftRes;
@@ -527,18 +542,20 @@ namespace nest::server
     }
   } // namespace
 
-  Result<ExpenseDraft> parseExpenseRequest(std::string_view const body)
+  Result<ExpenseDraft> parseExpenseRequest(std::string_view const body, std::optional<Currency> const optBase)
   {
     return parseDraft<ExpenseDraft>(
       body,
       {"requestId", "amount", "currency", "categoryId", "merchant", "note", "spentOn", "billId", "eventId"},
-      readExpenseDraft);
+      [optBase](Json const& json, ExpenseDraft draft) { return readExpenseDraft(json, std::move(draft), optBase); });
   }
 
-  Result<ExpenseUpdate> parseExpenseUpdate(std::string_view const body)
+  Result<ExpenseUpdate> parseExpenseUpdate(std::string_view const body, std::optional<Currency> const optBase)
   {
     return parseUpdate<ExpenseUpdate>(
-      body, {"version", "amount", "currency", "categoryId", "merchant", "note", "spentOn", "eventId"}, readExpense);
+      body,
+      {"version", "amount", "currency", "categoryId", "merchant", "note", "spentOn", "eventId"},
+      [optBase](Json const& json, ExpenseUpdate update) { return readExpense(json, std::move(update), optBase); });
   }
 
   Result<EventAssignment> parseEventAssignment(std::string_view const body)
@@ -587,22 +604,24 @@ namespace nest::server
 
   Result<CategoryDraft> parseCategoryDraft(std::string_view const body)
   {
-    return parseDraft<CategoryDraft>(body, {"requestId", "name", "icon"}, readCategory);
+    return parseDraft<CategoryDraft>(body, {"requestId", "name", "icon"}, readCategory<CategoryDraft>);
   }
 
   Result<CategoryUpdate> parseCategoryUpdate(std::string_view const body)
   {
-    return parseUpdate<CategoryUpdate>(body, {"version", "name", "icon"}, readCategory);
+    return parseUpdate<CategoryUpdate>(body, {"version", "name", "icon"}, readCategory<CategoryUpdate>);
   }
 
   Result<AdjustmentDraft> parseAdjustmentDraft(std::string_view const body)
   {
-    return parseDraft<AdjustmentDraft>(body, {"requestId", "amount", "reason", "madeOn"}, readAdjustment);
+    return parseDraft<AdjustmentDraft>(
+      body, {"requestId", "amount", "reason", "madeOn"}, readAdjustment<AdjustmentDraft>);
   }
 
   Result<AdjustmentUpdate> parseAdjustmentUpdate(std::string_view const body)
   {
-    return parseUpdate<AdjustmentUpdate>(body, {"version", "amount", "reason", "madeOn"}, readAdjustment);
+    return parseUpdate<AdjustmentUpdate>(
+      body, {"version", "amount", "reason", "madeOn"}, readAdjustment<AdjustmentUpdate>);
   }
 
   Result<BillContent> parseBillPut(std::string_view const body)
@@ -671,7 +690,7 @@ namespace nest::server
 
   Result<LedgerSetup> parseLedgerSetup(std::string_view const body)
   {
-    return parseObject(body, {"startMonth", "initialBudget"})
+    return parseObject(body, {"startMonth", "initialBudget", "baseCurrency"})
       .and_then(
         [](Json const& json) -> Result<LedgerSetup>
         {
@@ -682,9 +701,15 @@ namespace nest::server
             return std::unexpected(monthRes.error());
           }
 
+          auto const currencyRes = currencyField(json, "baseCurrency", Currency::Jpy);
+          if (!currencyRes)
+          {
+            return std::unexpected(currencyRes.error());
+          }
           return integerField(json, "initialBudget")
-            .transform([&](std::int64_t const amount)
-                       { return LedgerSetup{.startMonth = *monthRes, .initialBudget = amount}; });
+            .transform(
+              [&](std::int64_t const amount)
+              { return LedgerSetup{.startMonth = *monthRes, .initialBudget = amount, .baseCurrency = *currencyRes}; });
         });
   }
 } // namespace nest::server

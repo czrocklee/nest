@@ -52,6 +52,13 @@ struct glz::meta<nest::Category> final
   static constexpr auto value = glz::object(&T::id, "requestId", &T::optRequestId, &T::name, &T::icon, &T::version);
 };
 
+template<>
+struct glz::meta<nest::Catalog> final
+{
+  using T = nest::Catalog;
+  static constexpr auto value = glz::object("epoch", &T::optEpoch, &T::categories, &T::byUse, &T::lately);
+};
+
 namespace nest::server
 {
   namespace
@@ -67,7 +74,7 @@ namespace nest::server
       std::int64_t id = 0;
       std::string requestId{};
       std::int64_t amount = 0;
-      std::string currency = "JPY"; // as entered; amount is in yen either way
+      std::string_view currency{}; // as entered; amount is in the ledger's minor units
       std::optional<std::int64_t> originalAmount{};
       std::optional<std::int64_t> rateMicro{};
       std::optional<std::string> rateDate{};
@@ -435,6 +442,7 @@ namespace nest::server
         .id = expense.id,
         .requestId = expense.requestId,
         .amount = expense.amount,
+        .currency = currencyName(expense.currency),
         .categoryId = expense.categoryId,
         .merchant = expense.optMerchant,
         .note = expense.note,
@@ -450,7 +458,6 @@ namespace nest::server
 
       if (expense.optConversion)
       {
-        reply.currency = "CNY";
         reply.originalAmount = expense.optConversion->originalAmount;
         reply.rateMicro = expense.optConversion->rate.micro;
         reply.rateDate = formatDate(expense.optConversion->rate.date);
@@ -464,11 +471,17 @@ namespace nest::server
       return expenses | std::views::transform([&](Expense const& expense) { return expenseReply(expense, members); });
     }
 
-    // The rate for this day. While the service does not answer, the latest one an
-    // entry was recorded with will do.
-    Result<ExchangeRate> findRate(HandlerContext const& context, std::chrono::year_month_day const day)
+    Result<LedgerState> ledgerState(HandlerContext const& context)
     {
-      auto rateRes = context.rates.rateFor(day, now());
+      return context.database.exclusive([&](SQLite::Database& connection)
+                                        { return LedgerStore{connection}.read(context.calendar.localMonth(now())); });
+    }
+
+    Result<ExchangeRate> findRate(HandlerContext const& context,
+                                  CurrencyPair const pair,
+                                  std::chrono::year_month_day const day)
+    {
+      auto rateRes = context.rates.rateFor(pair, day, now());
 
       if (rateRes)
       {
@@ -477,7 +490,7 @@ namespace nest::server
 
       std::fprintf(stderr, "nest-server: %s\n", rateRes.error().message.c_str());
       auto const storedRes = context.database.exclusive([&](SQLite::Database& connection)
-                                                        { return ExpenseStore{connection}.findRate(day); });
+                                                        { return ExpenseStore{connection}.findRate(pair, day); });
       if (!storedRes)
       {
         return std::unexpected(storedRes.error());
@@ -489,15 +502,25 @@ namespace nest::server
       return **storedRes;
     }
 
+    // A replacement ledger's currency says nothing about the old request.
+    // The store still checks the epoch inside the write transaction.
+    Result<std::optional<Currency>> expenseBase(WriteRequest const& request)
+    {
+      return ledgerState(request.context)
+        .transform([&](LedgerState const& ledger)
+                   { return ledger.optEpoch == request.epoch ? std::optional{ledger.baseCurrency} : std::nullopt; });
+    }
+
     // For an entry, before its transaction, since fetching may take seconds; so
     // not when needsRate finds that the ledger already has what it takes. The
     // transaction decides whether a missing one is a refusal.
     template<typename Content, typename NeedsRate>
     std::optional<ExchangeRate> rateOf(HandlerContext const& context,
+                                       std::optional<Currency> const optBase,
                                        Result<Content> const& contentRes,
                                        NeedsRate const& needsRate)
     {
-      if (!contentRes || contentRes->currency != Currency::Cny)
+      if (!contentRes || !optBase || contentRes->currency == *optBase)
       {
         return std::nullopt;
       }
@@ -510,7 +533,7 @@ namespace nest::server
         return std::nullopt;
       }
 
-      auto const rateRes = findRate(context, contentRes->spentOn);
+      auto const rateRes = findRate(context, {contentRes->currency, *optBase}, contentRes->spentOn);
       return rateRes ? std::optional{*rateRes} : std::nullopt;
     }
 
@@ -527,9 +550,16 @@ namespace nest::server
 
     crow::response createExpense(WriteRequest const& request, std::function<void()> const& beforeCreate)
     {
-      auto const draftRes = parseExpenseRequest(request.http.body);
-      auto const optRate = rateOf(
-        request.context, draftRes, [&](ExpenseStore const& store) { return store.needsRate(draftRes->requestId); });
+      auto const baseRes = expenseBase(request);
+      if (!baseRes)
+      {
+        return errorResponse(baseRes.error());
+      }
+      auto const draftRes = parseExpenseRequest(request.http.body, *baseRes);
+      auto const optRate = rateOf(request.context,
+                                  *baseRes,
+                                  draftRes,
+                                  [&](ExpenseStore const& store) { return store.needsRate(draftRes->requestId); });
 
       if (beforeCreate && draftRes)
       {
@@ -636,9 +666,16 @@ namespace nest::server
 
     crow::response updateExpense(WriteRequest const& request, std::int64_t const id)
     {
-      auto const updateRes = parseExpenseUpdate(request.http.body);
-      auto const optRate =
-        rateOf(request.context, updateRes, [&](ExpenseStore const& store) { return store.needsRate(id, *updateRes); });
+      auto const baseRes = expenseBase(request);
+      if (!baseRes)
+      {
+        return errorResponse(baseRes.error());
+      }
+      auto const updateRes = parseExpenseUpdate(request.http.body, *baseRes);
+      auto const optRate = rateOf(request.context,
+                                  *baseRes,
+                                  updateRes,
+                                  [&](ExpenseStore const& store) { return store.needsRate(id, *updateRes); });
       return changeExpense(request,
                            id,
                            updateRes,
@@ -704,8 +741,13 @@ namespace nest::server
         return errorResponse(res.error());
       }
 
-      return jsonResponse(
-        200, glz::obj{"month", formatMonth(*monthRes), "expenses", expenseReplies(*res, context.members)});
+      return jsonResponse(200,
+                          glz::obj{"epoch",
+                                   res->optEpoch,
+                                   "month",
+                                   formatMonth(*monthRes),
+                                   "expenses",
+                                   expenseReplies(res->rows, context.members)});
     }
 
     // The words of q, which is one line in percent-encoded UTF-8 with single spaces
@@ -791,10 +833,15 @@ namespace nest::server
         return errorResponse(res.error());
       }
 
-      return jsonResponse(
-        200,
-        glz::obj{
-          "count", res->count, "amount", res->amount, "expenses", expenseReplies(res->expenses, context.members)});
+      return jsonResponse(200,
+                          glz::obj{"epoch",
+                                   res->epoch,
+                                   "count",
+                                   res->count,
+                                   "amount",
+                                   res->amount,
+                                   "expenses",
+                                   expenseReplies(res->expenses, context.members)});
     }
 
     crow::response listMemories(MemberRequest const& request)
@@ -861,7 +908,9 @@ namespace nest::server
       auto const res = request.context.database.exclusive(
         [&](SQLite::Database& connection)
         { return ExpenseStore{connection}.listEvent(id, request.context.calendar.localMonth(now())); });
-      return res ? jsonResponse(200, glz::obj{"expenses", expenseReplies(*res, request.context.members)})
+      return res ? jsonResponse(
+                     200,
+                     glz::obj{"epoch", res->optEpoch, "expenses", expenseReplies(res->rows, request.context.members)})
                  : errorResponse(res.error());
     }
 
@@ -916,10 +965,10 @@ namespace nest::server
                                                 entry.optAfter.transform(toJson)};
                          });
 
-      return jsonResponse(200, glz::obj{"entries", entries, "hasOlder", res->hasOlder});
+      return jsonResponse(200, glz::obj{"epoch", res->optEpoch, "entries", entries, "hasOlder", res->hasOlder});
     }
 
-    crow::response ledgerResponse(int const status, Result<LedgerState> const& res)
+    crow::response ledgerResponse(int const status, Calendar const& calendar, Result<LedgerState> const& res)
     {
       if (!res)
       {
@@ -929,19 +978,26 @@ namespace nest::server
       auto const name = ledgerStatusName(res->status);
       if (!res->optStartMonth)
       {
-        return jsonResponse(status, glz::obj{"status", name});
+        return jsonResponse(status, glz::obj{"status", name, "timeZone", calendar.timeZoneName()});
       }
 
-      return jsonResponse(
-        status, glz::obj{"status", name, "startMonth", formatMonth(*res->optStartMonth), "epoch", res->optEpoch});
+      return jsonResponse(status,
+                          glz::obj{"status",
+                                   name,
+                                   "startMonth",
+                                   formatMonth(*res->optStartMonth),
+                                   "epoch",
+                                   res->optEpoch,
+                                   "baseCurrency",
+                                   currencyName(res->baseCurrency),
+                                   "timeZone",
+                                   calendar.timeZoneName()});
     }
 
     crow::response readLedger(MemberRequest const& request)
     {
       auto const& context = request.context;
-      auto const res = context.database.exclusive(
-        [&](SQLite::Database& connection) { return LedgerStore{connection}.read(context.calendar.localMonth(now())); });
-      return ledgerResponse(200, res);
+      return ledgerResponse(200, context.calendar, ledgerState(context));
     }
 
     // The only write without an epoch, which it is about to give the ledger.
@@ -960,10 +1016,12 @@ namespace nest::server
         {
           auto const at = now();
           return ledgerResponse(201,
+                                context.calendar,
                                 LedgerStore{connection}.setup({.startMonth = setupRes->startMonth,
                                                                .initialBudget = setupRes->initialBudget,
                                                                .actor = request.member.email,
-                                                               .requestedAt = at},
+                                                               .requestedAt = at,
+                                                               .baseCurrency = setupRes->baseCurrency},
                                                               context.calendar.localMonth(at)));
         });
     }
@@ -983,9 +1041,37 @@ namespace nest::server
           {.code = Error::Code::InvalidInput, .message = "date must be a past YYYY-MM-DD date or today"});
       }
 
-      auto const rateRes = findRate(context, *optDay);
-      return rateRes ? jsonResponse(200, glz::obj{"rateMicro", rateRes->micro, "rateDate", formatDate(rateRes->date)})
-                     : errorResponse(rateRes.error());
+      auto const codeRes = queryParameter(request.http, "currency");
+      if (!codeRes)
+      {
+        return errorResponse(codeRes.error());
+      }
+      auto const ledgerRes = ledgerState(context);
+      if (!ledgerRes)
+      {
+        return errorResponse(ledgerRes.error());
+      }
+      auto const optFrom = parseCurrency(codeRes->value_or("CNY"));
+      if (!optFrom || (ledgerRes->optEpoch && *optFrom == ledgerRes->baseCurrency))
+      {
+        return errorResponse({.code = Error::Code::InvalidInput, .message = "expected a supported foreign currency"});
+      }
+      if (!ledgerRes->optEpoch)
+      {
+        return errorResponse({.code = Error::Code::LedgerNotInitialized, .message = "the ledger has not been set up"});
+      }
+      auto const rateRes = findRate(context, {*optFrom, ledgerRes->baseCurrency}, *optDay);
+      if (!rateRes)
+      {
+        return errorResponse(rateRes.error());
+      }
+      return jsonResponse(200,
+                          glz::obj{"baseCurrency",
+                                   currencyName(ledgerRes->baseCurrency),
+                                   "rateMicro",
+                                   rateRes->micro,
+                                   "rateDate",
+                                   formatDate(rateRes->date)});
     }
 
     auto budgetReply(BudgetChanges const& budget, Members const& members)
@@ -1000,8 +1086,14 @@ namespace nest::server
 
     crow::response readBudget(MemberRequest const& request)
     {
-      auto const res =
-        request.context.database.exclusive([](SQLite::Database& connection) { return BudgetStore{connection}.read(); });
+      auto const epochRes =
+        request.http.headers.count(kEpochHeader) ? requestedEpoch(request.http) : Result<std::string>{};
+      if (!epochRes)
+      {
+        return errorResponse(epochRes.error());
+      }
+      auto const res = request.context.database.exclusive([&](SQLite::Database& connection)
+                                                          { return BudgetStore{connection}.read(*epochRes); });
       return res ? jsonResponse(200, budgetReply(*res, request.context.members)) : errorResponse(res.error());
     }
 
@@ -1114,10 +1206,12 @@ namespace nest::server
         return errorResponse(res.error());
       }
 
-      auto const adjustments = *res | std::views::transform([&](Adjustment const& adjustment)
-                                                            { return adjustmentReply(adjustment, context.members); });
+      auto const adjustments =
+        res->rows | std::views::transform([&](Adjustment const& adjustment)
+                                          { return adjustmentReply(adjustment, context.members); });
 
-      return jsonResponse(200, glz::obj{"month", formatMonth(*monthRes), "adjustments", adjustments});
+      return jsonResponse(
+        200, glz::obj{"epoch", res->optEpoch, "month", formatMonth(*monthRes), "adjustments", adjustments});
     }
 
     // find(store) reads the adjustment for a conflict.
@@ -1174,27 +1268,25 @@ namespace nest::server
         find);
     }
 
-    crow::response billsReply(std::vector<Bill> const& bills, std::chrono::year_month const month)
+    auto billReplies(std::vector<Bill> const& bills)
     {
-      auto const rows = bills | std::views::transform(
-                                  [](Bill const& bill)
-                                  {
-                                    auto const& [id, content, isRecorded] = bill;
-                                    return glz::obj{"id",
-                                                    id,
-                                                    "categoryId",
-                                                    content.categoryId,
-                                                    "merchant",
-                                                    content.merchant,
-                                                    "amount",
-                                                    content.optAmount,
-                                                    "skippedMonth",
-                                                    content.optSkippedMonth.transform(formatMonth),
-                                                    "isRecorded",
-                                                    isRecorded};
-                                  });
-
-      return jsonResponse(200, glz::obj{"month", formatMonth(month), "bills", rows});
+      return bills | std::views::transform(
+                       [](Bill const& bill)
+                       {
+                         auto const& [id, content, isRecorded] = bill;
+                         return glz::obj{"id",
+                                         id,
+                                         "categoryId",
+                                         content.categoryId,
+                                         "merchant",
+                                         content.merchant,
+                                         "amount",
+                                         content.optAmount,
+                                         "skippedMonth",
+                                         content.optSkippedMonth.transform(formatMonth),
+                                         "isRecorded",
+                                         isRecorded};
+                       });
     }
 
     crow::response listBills(MemberRequest const& request)
@@ -1202,7 +1294,10 @@ namespace nest::server
       auto const month = request.context.calendar.localMonth(now());
       auto const res = request.context.database.exclusive([month](SQLite::Database& connection)
                                                           { return BillStore{connection}.list(month); });
-      return res ? billsReply(*res, month) : errorResponse(res.error());
+      return res
+               ? jsonResponse(
+                   200, glz::obj{"epoch", res->optEpoch, "month", formatMonth(month), "bills", billReplies(res->rows)})
+               : errorResponse(res.error());
     }
 
     template<typename Content, typename Operation>
@@ -1210,13 +1305,16 @@ namespace nest::server
                               Result<Content> const& contentRes,
                               Operation const& operation)
     {
-      return withWriter<BillStore>(request,
-                                   contentRes,
-                                   [&](BillStore& store, Content const& content, Writer const& writer)
-                                   {
-                                     auto const res = std::invoke(operation, store, content, writer);
-                                     return res ? billsReply(*res, writer.currentMonth()) : errorResponse(res.error());
-                                   });
+      return withWriter<BillStore>(
+        request,
+        contentRes,
+        [&](BillStore& store, Content const& content, Writer const& writer)
+        {
+          auto const res = std::invoke(operation, store, content, writer);
+          return res ? jsonResponse(
+                         200, glz::obj{"month", formatMonth(writer.currentMonth()), "bills", billReplies(*res)})
+                     : errorResponse(res.error());
+        });
     }
 
     crow::response putBill(WriteRequest const& request)
@@ -1229,10 +1327,12 @@ namespace nest::server
       return writeBills(request, Result<std::int64_t>{id}, &BillStore::remove);
     }
 
-    crow::response notStarted(std::chrono::year_month const startMonth)
+    crow::response notStarted(std::chrono::year_month const startMonth, std::string const& epoch)
     {
       return jsonResponse(
-        200, glz::obj{"status", ledgerStatusName(LedgerStatus::NotStarted), "startMonth", formatMonth(startMonth)});
+        200,
+        glz::obj{
+          "epoch", epoch, "status", ledgerStatusName(LedgerStatus::NotStarted), "startMonth", formatMonth(startMonth)});
     }
 
     crow::response showTrend(MemberRequest const& request)
@@ -1248,7 +1348,7 @@ namespace nest::server
 
       if (res->months.empty())
       {
-        return notStarted(res->startMonth);
+        return notStarted(res->startMonth, res->epoch);
       }
 
       auto const months =
@@ -1257,7 +1357,7 @@ namespace nest::server
           [](MonthSpending const& row)
           { return glz::obj_copy{"month", formatMonth(row.month), "base", row.base, "spent", row.spent}; });
 
-      return jsonResponse(200, glz::obj{"status", "active", "months", months});
+      return jsonResponse(200, glz::obj{"epoch", res->epoch, "status", "active", "months", months});
     }
 
     crow::response summarize(MemberRequest const& request)
@@ -1280,11 +1380,12 @@ namespace nest::server
 
       if (!res->optBalance)
       {
-        return notStarted(res->startMonth);
+        return notStarted(res->startMonth, res->epoch);
       }
 
-      return jsonResponse(
-        200, glz::merge{glz::obj{"status", "active", "month", formatMonth(*monthRes)}, *res->optBalance});
+      return jsonResponse(200,
+                          glz::merge{glz::obj{"epoch", res->epoch, "status", "active", "month", formatMonth(*monthRes)},
+                                     *res->optBalance});
     }
 
     crow::response listCategories(MemberRequest const& request)
@@ -1338,7 +1439,8 @@ namespace nest::server
     {
       auto const res = request.context.database.exclusive([](SQLite::Database& connection)
                                                           { return CatalogStore{connection}.merchants(); });
-      return res ? jsonResponse(200, glz::obj{"merchants", *res}) : errorResponse(res.error());
+      return res ? jsonResponse(200, glz::obj{"epoch", res->optEpoch, "merchants", res->rows})
+                 : errorResponse(res.error());
     }
 
     std::string_view contentTypeFor(std::filesystem::path const& path)

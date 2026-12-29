@@ -138,16 +138,16 @@ def exit_code(proc: subprocess.Popen, timeout: float = 8) -> int | None:
         return None
 
 
-def setup_args(db: object) -> list:
-    return [ADMIN, "--db", str(db), "setup", "--start-month", "2020-01", "--budget", "100000",
+def setup_args(db: object, budget: int = 100000) -> list:
+    return [ADMIN, "--db", str(db), "setup", "--start-month", "2020-01", "--budget", str(budget),
             "--actor", "t@example.test"]
 
 
-def admin(db: object, *extra: str) -> subprocess.CompletedProcess:
-    return subprocess.run([*setup_args(db), *extra], capture_output=True, text=True, timeout=30)
+def admin(db: object, *extra: str, budget: int = 100000) -> subprocess.CompletedProcess:
+    return subprocess.run([*setup_args(db, budget), *extra], capture_output=True, text=True, timeout=30)
 
 
-with tempfile.TemporaryDirectory(prefix="nest-cli-test-") as tmp_name:
+with tempfile.TemporaryDirectory(prefix="nest-cli-test-", dir=os.getenv("TEST_TMPDIR") or None) as tmp_name:
     tmp = Path(tmp_name)
     os.chdir(tmp)
 
@@ -247,8 +247,12 @@ with tempfile.TemporaryDirectory(prefix="nest-cli-test-") as tmp_name:
     check(status == 200 and body == {"email": "member.a@example.test", "name": "A"}
           and headers.get("content-type") == "application/json" and headers.get("cache-control") == "no-store",
           "/api/me returns the member with JSON and no-store", (status, body, headers))
-    status, body, _ = fetch(port, "/api/ledger", assertion("member.a@example.test"))
+    auth_a, auth_b = assertion("member.a@example.test"), assertion("member.b@example.test")
+    status, body, _ = fetch(port, "/api/ledger", auth_a)
     check(status == 200 and body.get("status") == "uninitialized", "/api/ledger answers a member", (status, body))
+    for path in ("/api/audit", "/api/categories", "/api/merchants", "/api/bills"):
+        status, body, _ = fetch(port, path, auth_a)
+        check(status == 200 and "epoch" in body and body["epoch"] is None, f"{path} has no epoch before setup", (status, body))
     with contextlib.closing(http.client.HTTPConnection("127.0.0.1", port, timeout=8)) as conn:
         for icon in json.loads((WEB_ROOT / "manifest.webmanifest").read_text())["icons"]:
             conn.request("GET", icon["src"])
@@ -264,8 +268,6 @@ with tempfile.TemporaryDirectory(prefix="nest-cli-test-") as tmp_name:
     check(status == 401, "an assertion for another application gets 401", (status, body))
 
     # Expense entry over HTTP.
-    auth_a, auth_b = assertion("member.a@example.test"), assertion("member.b@example.test")
-
     def entry(**changes: object) -> dict:
         return {"requestId": str(uuid.uuid4()), "amount": 1280, "categoryId": 1, "merchant": "Summit",
                 "spentOn": today} | changes
@@ -292,12 +294,14 @@ with tempfile.TemporaryDirectory(prefix="nest-cli-test-") as tmp_name:
 
     epoch = str(uuid.uuid4())
     refused("no ledger refuses entries", post(entry()), 409, "ledger_not_initialized")
+    refused("a dollar bill before setup", post(entry(billId=1, currency="USD")), 409, "ledger_not_initialized")
     refused("no ledger has no summary", fetch(port, "/api/summary", auth_a)[:2], 409, "ledger_not_initialized")
 
     out = admin(signed_db)
     epoch = fetch(port, "/api/ledger", auth_a)[1]["epoch"]
-    check(out.returncode == 0 and epoch in out.stdout and uuid.UUID(epoch).version == 4,
-          "admin sets up a ledger next to the running server and prints its epoch", out.returncode)
+    check(out.returncode == 0 and out.stdout == f"ledger active: start 2020-01, monthly budget JPY 100000, epoch {epoch}\n"
+          and uuid.UUID(epoch).version == 4,
+          "admin reports the default currency and ledger details", (out.stdout, out.stderr))
     first = entry()
     status, body = post(first)
     check(status == 201 and body["createdBy"] == "member.a@example.test" and body["createdByName"] == "A"
@@ -372,11 +376,13 @@ with tempfile.TemporaryDirectory(prefix="nest-cli-test-") as tmp_name:
     check(outcomes == Counter({200: 7, 201: 1}), "concurrent copies of a request store one entry", dict(outcomes))
 
     status, body, headers = fetch(port, "/api/expenses", auth_b)
-    check(status == 200 and body["month"] == today[:7] and [e["amount"] for e in body["expenses"]] == [1000, -280, 1280]
+    check(status == 200 and body.get("epoch") == epoch and body["month"] == today[:7]
+          and [e["amount"] for e in body["expenses"]] == [1000, -280, 1280]
           and headers.get("cache-control") == "no-store", "both members see every entry", (status, body))
     status, body, _ = fetch(port, "/api/summary", auth_a)
     months = (int(today[:4]) - 2020) * 12 + int(today[5:7])
-    check(status == 200 and body["status"] == "active" and body["base"] == 100000 and body["spent"] == 2000
+    check(status == 200 and body.get("epoch") == epoch and body["status"] == "active"
+          and body["base"] == 100000 and body["spent"] == 2000
           and body["remaining"] == months * 100000 - 2000, "the summary adds up", body)
     status, past, _ = fetch(port, "/api/summary?month=2020-01", auth_a)
     check(status == 200 and past["remaining"] == 100000, "and that of a past month", past)
@@ -384,36 +390,39 @@ with tempfile.TemporaryDirectory(prefix="nest-cli-test-") as tmp_name:
         for path in ("/api/summary", "/api/expenses"):
             invalid_query(f"{path}?{query}")
     status, body, _ = fetch(port, "/api/trend", auth_a)
-    check(status == 200 and body["status"] == "active" and len(body["months"]) == 12
+    check(status == 200 and body.get("epoch") == epoch and body["status"] == "active" and len(body["months"]) == 12
           and body["months"][-1] == {"month": today[:7], "base": 100000, "spent": 2000}
           and all(month["spent"] == 0 for month in body["months"][:-1]), "the trend ends with this month", body)
     status, body, _ = fetch(port, "/api/search?q=%E8%B6%85%E5%B8%82%20sum", auth_a)
-    check(status == 200 and (body["count"], body["amount"]) == (len(body["expenses"]), sum(e["amount"] for e in body["expenses"]))
+    check(status == 200 and body.get("epoch") == epoch
+          and (body["count"], body["amount"]) == (len(body["expenses"]), sum(e["amount"] for e in body["expenses"]))
           and {(e["merchant"], e["categoryId"]) for e in body["expenses"]} == {("Summit", 1)},
           "a search finds words of the category and the merchant", (status, body))
     status, body, _ = fetch(port, "/api/audit?includeRecording=true", auth_a)
     newest, oldest = body["entries"][0], body["entries"][-1]
-    check(status == 200 and body["hasOlder"] is False and oldest["command"] == "ledger.setup"
-          and oldest["before"] is None and oldest["after"]["epoch"] == epoch,
+    check(status == 200 and body.get("epoch") == epoch and body["hasOlder"] is False and oldest["command"] == "ledger.setup"
+          and oldest["before"] is None and oldest["after"]["epoch"] == epoch and oldest["after"]["baseCurrency"] == "JPY",
           "the audit log begins with the setup", (status, oldest))
     status, older, _ = fetch(port, f"/api/audit?includeRecording=true&before={newest['id']}", auth_a)
-    check(older["entries"] == body["entries"][1:], "and is read on from an entry", (status, newest))
+    check(older.get("epoch") == epoch and older["entries"] == body["entries"][1:],
+          "and is read on from an entry in the same ledger", (status, newest))
     status, body, _ = fetch(port, "/api/audit", auth_a)
     check(not {"expense.create", "expense.abandon"} & {row["command"] for row in body["entries"]},
           "without what was only recorded unless asked for", (status, body))
     for query in ("before=x", "before=", "includeRecording=1"):
         invalid_query(f"/api/audit?{query}")
     status, body, _ = fetch(port, "/api/search?q=+", auth_a)
-    check(status == 200 and body == {"count": 0, "amount": 0, "expenses": []}, "and says when there is nothing",
-          (status, body))
+    check(status == 200 and body == {"epoch": epoch, "count": 0, "amount": 0, "expenses": []},
+          "even an empty search belongs to this ledger", (status, body))
     for query in ("", "?q=", "?q=%20", "?q=%", "?q=%4", "?q=%4x", "?q=a%00", "?q=a%0Ab", "?q=a&q=b",
                   "?q=%FF", "?q=%E4%BD", "?q=%C0%AF", "?q=%ED%A0%80", "?q=" + "a" * 257):
         invalid_query(f"/api/search{query}")
     status, body, _ = fetch(port, "/api/categories", auth_a)
-    check(status == 200 and len(body["categories"]) == 19 and len(body["byUse"]) == 19 and body["categories"][0]["name"] == "超市日用",
+    check(status == 200 and body.get("epoch") == epoch and len(body["categories"]) == 19
+          and len(body["byUse"]) == 19 and body["categories"][0]["name"] == "超市日用",
           "/api/categories lists the defaults", status)
     status, body, _ = fetch(port, "/api/merchants", auth_a)
-    check(status == 200 and body == {"merchants": [{"name": "Summit", "categoryId": 1}]},
+    check(status == 200 and body == {"epoch": epoch, "merchants": [{"name": "Summit", "categoryId": 1}]},
           "/api/merchants lists the recorded merchant", (status, body))
     with contextlib.closing(sqlite3.connect(signed_db)) as conn:
         audits = conn.execute("SELECT count(*) FROM audit_log WHERE command = 'expense.create'").fetchone()[0]
@@ -488,8 +497,8 @@ with tempfile.TemporaryDirectory(prefix="nest-cli-test-") as tmp_name:
     this_month = today[:7]
     event_id = str(uuid.uuid4())
     month_path, event_path = f"memories/{this_month}", f"events/{event_id}"
-    note = {"text": "Our trip\n京都", "version": 0}
-    trip = {"title": "Kyoto", "startsOn": today, "endsOn": today, "note": "By train", "version": 0}
+    note = {"text": "Our trip\n海边", "version": 0}
+    trip = {"title": "Seaside", "startsOn": today, "endsOn": today, "note": "By train", "version": 0}
     for path, draft in ((month_path, note), (event_path, trip)):
         check_write_headers(memory, "PUT", path, draft)
     for path, bad in (
@@ -545,7 +554,8 @@ with tempfile.TemporaryDirectory(prefix="nest-cli-test-") as tmp_name:
     assigned = unlinked | {"eventId": event_id, "version": 3}
     older = earlier | {"eventId": event_id, "version": 2, "modified": True}
     status, body, _ = fetch(port, f"/api/events/{event_id}/expenses", auth_a)
-    check(status == 200 and body == {"expenses": [assigned, linked, older]}, "an event lists entries across months", body)
+    check(status == 200 and body == {"epoch": epoch, "expenses": [assigned, linked, older]},
+          "an event lists entries across months", body)
     status, body, _ = fetch(port, "/api/memories", auth_a)
     check(status == 200 and body["totals"] == [{"eventId": event_id, "count": 3, "amount": 2000}]
           and body["months"] == [{"month": anniversary[:7], "count": 1, "amount": 20},
@@ -566,6 +576,11 @@ with tempfile.TemporaryDirectory(prefix="nest-cli-test-") as tmp_name:
     check(status == 200 and body["revision"] == 1 and [(change["effectiveMonth"], change["amount"], change["setBy"])
                                                        for change in body["changes"]] ==
           [("2020-01", 100000, "t@example.test")], "GET /api/budget-changes lists the first budget", (status, body))
+    old_epoch = str(uuid.uuid4())
+    refused("a previous ledger's dialog cannot read the new budget",
+            fetch(port, "/api/budget-changes", auth_a | {"X-Nest-Epoch": old_epoch})[:2], 409, "ledger_restored")
+    refused("a malformed budget epoch is not a restore",
+            fetch(port, "/api/budget-changes", auth_a | {"X-Nest-Epoch": "bad"})[:2], 400, "invalid_input")
     edit = {"expectedRevision": 1, "op": "put", "month": this_month, "amount": 130000}
     remaining = fetch(port, "/api/summary", auth_a)[1]["remaining"]
     status, preview = budget("POST", "/preview", edit)
@@ -675,7 +690,7 @@ with tempfile.TemporaryDirectory(prefix="nest-cli-test-") as tmp_name:
     body = refused("the old version of an adjustment", adjustment("PUT", str(added["id"]), content),
                    409, "version_conflict")
     check(body["adjustment"] == changed, "carries what is stored", body)
-    check(fetch(port, "/api/adjustments", auth_a)[1] == {"month": this_month, "adjustments": [changed]},
+    check(fetch(port, "/api/adjustments", auth_a)[1] == {"epoch": epoch, "month": this_month, "adjustments": [changed]},
           "GET /api/adjustments lists the month")
     for bad in ({"amount": 0}, {"amount": "1"}, {"amount": 100000001}, {"amount": -100000001}, {"reason": " "},
                 {"reason": "x" * 65}, {"reason": None}, {"madeOn": "2027-02-30"}, {"madeOn": "2019-12-31"},
@@ -700,7 +715,8 @@ with tempfile.TemporaryDirectory(prefix="nest-cli-test-") as tmp_name:
     yuan = entry(amount=8650, currency="CNY")
     rate.write_text("24.091")
     status, body, _ = fetch(port, f"/api/exchange-rate?date={today}", auth_a)
-    check((status, body) == (200, {"rateMicro": 24091000, "rateDate": today}), "the rate of today", (status, body))
+    check((status, body) == (200, {"baseCurrency": "JPY", "rateMicro": 24091000, "rateDate": today}),
+          "the rate of today", (status, body))
     before = fetch(port, "/api/summary", auth_a)[1]["spent"]
     status, body = post(yuan)
     converted = {"amount": 2084, "currency": "CNY", "originalAmount": 8650, "rateMicro": 24091000, "rateDate": today}
@@ -710,7 +726,7 @@ with tempfile.TemporaryDirectory(prefix="nest-cli-test-") as tmp_name:
     # Start with an empty rate cache: a cache hit would hide an unnecessary lookup.
     check(stop(proc) == 0, "stop before replay")
     calls = tmp / "rate.calls"
-    check(calls.read_text().splitlines() == [today], "one rate fetch for today")
+    check(calls.read_text().splitlines() == [f"CNY JPY {today}"], "one yuan to yen fetch for today")
     calls.unlink()
     rate.unlink()
     proc = start_server(signed_db, port, health, jwks=keys / "jwks.json", rate=rate,
@@ -741,6 +757,13 @@ with tempfile.TemporaryDirectory(prefix="nest-cli-test-") as tmp_name:
     check(status == 200 and body == {"month": today[:7], "bills": [swimming | {"id": 1, "isRecorded": False}]},
           "a bill is added", (status, body))
     payment = entry(categoryId=6, merchant="Swimming", amount=11000, billId=1)
+    dollar_bill = payment | {"currency": "USD"}
+    refused("a dollar bill from before the switch to yen", post(dollar_bill, X_Nest_Epoch=old_epoch),
+            409, "ledger_restored")
+    for change in ({"billId": 0}, {"merchant": " "}, {"amount": -1}, {"currency": "XXX"}):
+        refused(f"invalid bill even before the switch: {change}", post(dollar_bill | change, X_Nest_Epoch=old_epoch),
+                400, "invalid_input")
+    refused("a foreign bill payment", post(dollar_bill), 400, "invalid_input")
     refused("a stale amount", post(payment | {"amount": 9000}), 409, "bill_not_due")
     refused("a missing bill", post(payment | {"billId": 2}), 409, "bill_not_due")
     refused("invalid bill ID", post(payment | {"billId": 0}), 400, "invalid_input")
@@ -753,7 +776,7 @@ with tempfile.TemporaryDirectory(prefix="nest-cli-test-") as tmp_name:
     check(alter("DELETE", f"{paid['id']}?version=1")[0] == 200, "only the manual payment remains")
     refused("manual payment settles the reminder", post(payment | {"requestId": str(uuid.uuid4())}), 409, "bill_not_due")
     status, body, _ = fetch(port, "/api/bills", auth_a)
-    check(status == 200 and body["bills"] == [swimming | {"id": 1, "isRecorded": True}],
+    check(status == 200 and body.get("epoch") == epoch and body["bills"] == [swimming | {"id": 1, "isRecorded": True}],
           "and is recorded by an entry of its merchant", (status, body))
     refused("a bill of no category", alter("PUT", "", swimming | {"categoryId": 99}, resource="bills"), 400,
             "invalid_input")
@@ -808,11 +831,14 @@ with tempfile.TemporaryDirectory(prefix="nest-cli-test-") as tmp_name:
     setup = {"startMonth": "9999-01", "initialBudget": 300000}
     refused("a page of another member sets nothing up", set_up(setup, auth_b), 409, "member_mismatch")
     refused("nor does another origin", set_up(setup, origin="https://evil.example.test"), 403, "origin_mismatch")
-    for changes in ({"startMonth": "9999-13"}, {"initialBudget": -1}, {"initialBudget": "1"}, {"epoch": "x"}):
+    for changes in ({"startMonth": "9999-13"}, {"initialBudget": -1}, {"initialBudget": "1"}, {"epoch": "x"},
+                    {"baseCurrency": "XXX"}):
         refused(f"a setup with {changes} is refused", set_up(setup | changes), 400, "invalid_input")
-    check(fetch(port, "/api/ledger", auth_a)[1] == {"status": "uninitialized"}, "and nothing is set up")
+    check(fetch(port, "/api/ledger", auth_a)[1] == {"status": "uninitialized", "timeZone": "Asia/Tokyo"},
+          "and nothing is set up")
     status, body = set_up(setup)
     check(status == 201 and body == fetch(port, "/api/ledger", auth_a)[1] and body["status"] == "not_started"
+          and body["baseCurrency"] == "JPY" and body["timeZone"] == "Asia/Tokyo"
           and body["startMonth"] == "9999-01" and uuid.UUID(body["epoch"]).version == 4,
           "the page sets up a ledger", (status, body))
     refused("a ledger is set up once", set_up(setup), 409, "ledger_initialized")
@@ -821,13 +847,97 @@ with tempfile.TemporaryDirectory(prefix="nest-cli-test-") as tmp_name:
           == [("9999-01", 300000, "A")], "with its budget", body)
     epoch = fetch(port, "/api/ledger", auth_a)[1]["epoch"]
     status, body, _ = fetch(port, "/api/summary", auth_a)
-    check(status == 200 and body == {"status": "not_started", "startMonth": "9999-01"},
+    check(status == 200 and body == {"epoch": epoch, "status": "not_started", "startMonth": "9999-01"},
           "the summary of a ledger that has not started", (status, body))
     check(fetch(port, "/api/trend", auth_a)[1] == body, "and its trend", body)
     refused("a ledger that has not started has nothing to search", fetch(port, "/api/search?q=a", auth_a)[:2],
             409, "ledger_not_started")
     refused("a ledger that has not started refuses entries", post(entry()), 409, "ledger_not_started")
     check(stop(proc) == 0, "future test server exits 0")
+
+    admin_db = tmp / "admin-usd.sqlite"
+    check(admin(admin_db, "--currency", "XXX").returncode != 0, "admin rejects an unknown currency")
+    out = admin(admin_db, "--currency", "USD", budget=100005)
+    with contextlib.closing(sqlite3.connect(admin_db)) as conn:
+        initial = conn.execute("SELECT base_currency, amount FROM ledger CROSS JOIN budget_change").fetchall()
+        admin_epoch = conn.execute("SELECT epoch FROM ledger").fetchone()[0]
+    check(out.returncode == 0 and out.stdout ==
+          f"ledger active: start 2020-01, monthly budget USD 1000.05, epoch {admin_epoch}\n",
+          "admin reports the selected currency and ledger details", (out.stdout, out.stderr))
+    check(initial == [("USD", 100005)], "admin takes the budget in cents", initial)
+
+    port, health = free_ports()
+    dollar_db, quote = tmp / "dollar.sqlite", tmp / "dollar-rate"
+    proc = start_server(dollar_db, port, health, jwks=keys / "jwks.json", rate=quote, time_zone="Etc/UTC")
+    check(wait_ready(proc, health), "dollar test server starts")
+    check(fetch(port, "/api/ledger", auth_a)[1] == {"status": "uninitialized", "timeZone": "Etc/UTC"},
+          "even before setup the page knows the server's time zone")
+    day = datetime.now(ZoneInfo("UTC")).date().isoformat()
+    query = f"/api/exchange-rate?date={day}&currency="
+    calls = tmp / "dollar-rate.calls"
+    refused("no quote before there is a target currency", fetch(port, query + "EUR", auth_a)[:2],
+            409, "ledger_not_initialized")
+    check(not calls.exists(), "no lookup before setup")
+    status, ledger = set_up({"startMonth": day[:7], "initialBudget": 12345, "baseCurrency": "USD"})
+    epoch = ledger.get("epoch")
+    check(status == 201 and epoch and ledger == fetch(port, "/api/ledger", auth_a)[1]
+          and ledger == {"status": "active", "startMonth": day[:7], "epoch": epoch,
+                         "timeZone": "Etc/UTC", "baseCurrency": "USD"}, "the page selects dollars", ledger)
+    check(fetch(port, "/api/audit", auth_a)[1]["entries"][0]["after"]["baseCurrency"] == "USD",
+          "setup records the chosen currency")
+    dollars = entry(amount=123, spentOn=day)
+    status, saved = post(dollars)
+    check(status == 201 and saved["amount"] == 123 and saved["currency"] == "USD" and saved["originalAmount"] is None
+          and post(dollars | {"currency": "USD"}) == (200, saved), "omitted and explicit dollars replay alike", saved)
+    for currency, amount in (("XXX", 123), ("USD", 10000001), ("JPY", 10000001), ("EUR", 50000001)):
+        refused(f"invalid {currency} amount {amount}", post(entry(currency=currency, amount=amount, spentOn=day)),
+                400, "invalid_input")
+
+    # A foreign payment may exceed the input limit of the new base currency.
+    large = {"amount": 10_000_001, "currency": "USD", "categoryId": 1, "spentOn": day}
+    for method, path, body in (("POST", "/api/expenses", large | {"requestId": saved["requestId"]}),
+                               ("PUT", f"/api/expenses/{saved['id']}", large | {"version": 1})):
+        refused(f"{method} large foreign payment from another epoch", write(method, path, body, X_Nest_Epoch=old_epoch),
+                409, "ledger_restored")
+        refused(f"{method} large base payment", write(method, path, body), 400, "invalid_input")
+        refused(f"{method} invalid date even in the old ledger",
+                write(method, path, body | {"spentOn": "2027-02-30"}, X_Nest_Epoch=old_epoch), 400, "invalid_input")
+
+    invalid_query(query + "XXX")
+    invalid_query(query + "USD")
+    quote.write_text("1.25")
+    euro_rate = {"baseCurrency": "USD", "rateMicro": 1250000, "rateDate": day}
+    check(fetch(port, query + "EUR", auth_a)[:2] == (200, euro_rate), "a euro quote is in dollars per euro")
+    check(calls.read_text().splitlines() == [f"EUR USD {day}"], "the preview requests dollars per euro")
+    euros = entry(amount=202, currency="EUR", spentOn=day)
+    status, converted = post(euros)
+    check(status == 201 and converted["currency"] == "EUR" and converted["originalAmount"] == 202
+          and converted["amount"] == 253, "2.02 euros rounds to 253 cents", converted)
+    quote.unlink()
+    refused("a pound quote cannot borrow the euro rate", fetch(port, query + "GBP", auth_a)[:2], 503, "unavailable")
+    refused("nor can a pound expense", post(entry(currency="GBP", spentOn=day)), 503, "unavailable")
+    quote.write_text("0.0065")
+    status, yen = post(entry(currency="JPY", amount=100, spentOn=day))
+    check(status == 201 and yen["currency"] == "JPY" and yen["originalAmount"] == 100 and yen["amount"] == 65,
+          "100 whole yen count as 65 cents", yen)
+    check(calls.read_text().splitlines()[-1] == f"JPY USD {day}", "a payment without a preview requests dollars per yen")
+    summary = fetch(port, f"/api/summary?month={day[:7]}", auth_a)[1]
+    check((summary["base"], summary["spent"]) == (12345, 441), "budget and spending are in cents", summary)
+    check(stop(proc) == 0, "stop before replaying euros")
+
+    proc = start_server(dollar_db, port, health, jwks=keys / "jwks.json", rate=quote, time_zone="UTC")
+    check(wait_ready(proc, health), "dollar test server restarts with a different rate")
+    check(post(euros) == (200, converted), "a replay keeps the original euro conversion")
+    refused("changing only currency is not a replay", post(euros | {"currency": "GBP"}), 409, "request_id_conflict")
+    quote.unlink()
+    check(fetch(port, query + "EUR", auth_a)[:2] == (200, euro_rate),
+          "the stored euro rate is still available after restart")
+    content = {"version": 1, "amount": 202, "categoryId": 1, "note": "", "spentOn": day}
+    status, changed = alter("PUT", str(converted["id"]), content)
+    check(status == 200 and changed["currency"] == "USD" and changed["amount"] == 202
+          and changed["originalAmount"] is changed["rateMicro"] is changed["rateDate"] is None,
+          "an edit without a currency replaces euros with dollars", changed)
+    check(stop(proc) == 0, "dollar test server exits 0")
 
     port, health = free_ports()
     proc = start_server(tmp / "keyless.sqlite", port, health, jwks=tmp / "no-such-jwks.json")
@@ -923,6 +1033,8 @@ with tempfile.TemporaryDirectory(prefix="nest-cli-test-") as tmp_name:
     out = admin(usage, "--dry-run", "true")
     check(out.returncode == 2 and out.stdout == "" and not usage.exists(),
           "an admin usage error exits 2 and creates no database", out.returncode)
+    check("defaults to JPY" in out.stderr and "cannot be changed" in out.stderr and "hundredths" in out.stderr,
+          "setup usage explains the permanent currency choice and budget units", out.stderr)
     out = admin(":memory:")
     check(out.returncode == 1 and "epoch" not in out.stdout, "admin rejects in-memory path", out.returncode)
 

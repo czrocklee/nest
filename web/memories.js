@@ -1,8 +1,8 @@
 import { $, action, element, redraw } from "./dom.js";
 import { datedList, editor, groupDays } from "./entries.js";
-import { groupSpending, merchantKey, shiftMonth, signedYen, todayInTokyo, total, yen } from "./entry.js";
+import { groupSpending, merchantKey, shiftMonth, signedMoney, ledgerDay, total, money } from "./entry.js";
 import { assignEntries, editEvent, editMonth } from "./memory-edit.js";
-import { activeEvent, app, eventTitle, nameOrId, page, read, setActiveEvent } from "./page.js";
+import { activeEvent, app, eventTitle, nameOrId, page, read, refreshIfReplaced, setActiveEvent } from "./page.js";
 import { dateRange, longDay, longMonth, shortMonth, t } from "./text.js";
 import { showView } from "./views.js";
 
@@ -12,7 +12,7 @@ const allEvents = () => [...page.memories.events.values()];
 const eventsOf = (month) => allEvents().filter(({ startsOn, endsOn }) => monthOf(startsOn) <= month && monthOf(endsOn) >= month);
 const span = ({ startsOn, endsOn }) => dateRange(startsOn, endsOn);
 const sum = (rows) => t.list.sum(
-  rows.reduce((n, row) => n + row.count, 0), yen(rows.reduce((n, row) => n + row.amount, 0)),
+  rows.reduce((n, row) => n + row.count, 0), money(rows.reduce((n, row) => n + row.amount, 0)),
 );
 
 async function jumpTo(month, day) {
@@ -34,7 +34,7 @@ function link(title, description, open) {
 
 function eventLink(event) {
   const { count, amount } = event.total ?? { count: 0, amount: 0 };
-  const spending = t.memory.wholeEvent(t.list.sum(count, yen(amount)));
+  const spending = t.memory.wholeEvent(t.list.sum(count, money(amount)));
   return link(event.title, `${span(event)} · ${spending}`, () => showEvent(event.id));
 }
 
@@ -65,18 +65,18 @@ function recap({ month, expenses }) {
     ++shops.get(key).visits;
   }
   const [favorite, second] = [...shops.values()].sort((a, b) => b.visits - a.visits);
-  const story = [element("p", "story-total", t.list.sum(count, yen(amount)))];
+  const story = [element("p", "story-total", t.list.sum(count, money(amount)))];
   if (favorite) {
     const visits = favorite.visits > 1 && favorite.visits !== second?.visits
       ? t.memory.visits(shops.size, favorite.name, favorite.visits)
       : t.memory.shops(shops.size);
     story.push(element("p", "", visits));
   }
-  if (largest) story.push(element("p", "", t.memory.largest(largest.merchant ?? nameOrId(largest.categoryId), yen(largest.amount))));
-  if (month > page.ledger.startMonth && month < monthOf(todayInTokyo())) {
+  if (largest) story.push(element("p", "", t.memory.largest(largest.merchant ?? nameOrId(largest.categoryId), money(largest.amount))));
+  if (month > page.ledger.startMonth && month < monthOf(ledgerDay())) {
     const lastMonth = shiftMonth(month, -1);
     const previous = page.memories.months.find((row) => row.month === lastMonth);
-    story.push(element("p", "muted", t.memory.change(signedYen(amount - (previous?.amount ?? 0)))));
+    story.push(element("p", "muted", t.memory.change(signedMoney(amount - (previous?.amount ?? 0)))));
   }
   if (noteOf(month)) story.push(element("p", "story-note", noteOf(month)));
   story.push(...eventsOf(month).map(eventLink));
@@ -87,7 +87,7 @@ function recap({ month, expenses }) {
 let year;
 function showYear(value) {
   year = value;
-  const now = monthOf(todayInTokyo());
+  const now = monthOf(ledgerDay());
   const { startMonth } = page.ledger;
   const months = page.memories.months.filter(({ month }) => Number(month.slice(0, 4)) === year);
   $("year-summary").textContent = t.about(String(year), sum(months));
@@ -100,7 +100,7 @@ function showYear(value) {
     const row = months.find((row) => row.month === month);
     const story = [noteOf(month), ...eventsOf(month).map(({ title }) => title)].filter(Boolean);
     const button = link(shortMonth(month), story.join(" · "), () => jumpTo(month));
-    button.append(element("b", "", yen(row?.amount ?? 0)));
+    button.append(element("b", "", money(row?.amount ?? 0)));
     timeline.push(button);
   }
   $("year-months").replaceChildren(...timeline);
@@ -111,7 +111,7 @@ $("earlier-year").addEventListener("click", () => showYear(year - 1));
 $("later-year").addEventListener("click", () => showYear(year + 1));
 $("menu-year").addEventListener("click", () => {
   $("menu").close();
-  showYear(Number(todayInTokyo().slice(0, 4)));
+  showYear(Number(ledgerDay().slice(0, 4)));
 });
 
 const anniversaryKey = "nest-anniversary";
@@ -121,9 +121,9 @@ catch { $("show-anniversary").checked = true; }
 function renderAnniversary() {
   const row = page.memories.anniversary;
   const button = $("anniversary");
-  button.hidden = !row || !$("show-anniversary").checked || todayInTokyo().slice(5) !== row.spentOn.slice(5);
+  button.hidden = !row || !$("show-anniversary").checked || ledgerDay().slice(5) !== row.spentOn.slice(5);
   if (button.hidden) return;
-  const what = [eventTitle(row.eventId), row.note, row.merchant, yen(row.amount)].filter(Boolean);
+  const what = [eventTitle(row.eventId), row.note, row.merchant, money(row.amount)].filter(Boolean);
   button.replaceChildren(element("strong", "", t.memory.then(longDay(row.spentOn))), element("span", "", what.join(" · ")));
   button.onclick = () => jumpTo(monthOf(row.spentOn), row.spentOn);
 }
@@ -143,7 +143,7 @@ async function showEvent(id) {
     return;
   }
   const context = { epoch: page.ledger.epoch, member: page.me.email };
-  const today = todayInTokyo();
+  const today = ledgerDay();
   const active = activeEvent()?.id === id;
   const toggle = $("toggle-event");
   toggle.hidden = today < event.startsOn || today > event.endsOn;
@@ -168,17 +168,17 @@ async function showEvent(id) {
   $("event-status").textContent = t.loading;
   const stale = () => ticket !== eventRead || !sheet.open || context.epoch !== page.ledger?.epoch;
   try {
-    const { expenses } = await read(`/api/events/${id}/expenses`);
+    const { expenses } = await read(`/api/events/${id}/expenses`, context.epoch);
     if (stale()) return;
     expenses.forEach((row) => editor.observe(row, context));
     const groups = groupSpending(expenses);
     $("event-total").textContent = sum(groups);
     $("event-categories").replaceChildren(...groups.map(({ categoryId, amount }) =>
-      element("span", "", `${nameOrId(categoryId)} ${yen(amount)}`)));
+      element("span", "", `${nameOrId(categoryId)} ${money(amount)}`)));
     drawEvent(groupDays(expenses, []), context);
     $("event-status").textContent = "";
-  } catch {
-    if (!stale()) $("event-status").textContent = t.session.unread;
+  } catch (error) {
+    if (!stale() && !refreshIfReplaced(error)) $("event-status").textContent = t.session.unread;
   }
 }
 
@@ -218,7 +218,7 @@ export function renderMemories(listed) {
 
 export function resetMemories() {
   ++eventRead;
-  for (const id of ["events", "event", "recap", "yearbook"]) $(id).close();
+  for (const id of ["assign", "event", "events", "recap", "yearbook"]) $(id).close();
   $("keepsakes").hidden = $("anniversary").hidden = true;
   redraw("month-events");
   redraw("all-events");

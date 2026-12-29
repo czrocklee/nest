@@ -3,10 +3,10 @@
 import { createBill } from "./bill.js";
 import { createSettings } from "./dialogs.js";
 import { $, action, askBefore, element, hold, holdPage, makeWhat, redraw } from "./dom.js";
-import { merchantKey, todayInTokyo, yen } from "./entry.js";
+import { baseCurrency, digitsOf, ledgerDay, merchantKey, money, requestOf } from "./entry.js";
 import { fillForm } from "./form.js";
 import { clearDone, clearNews, dismissAction, notify } from "./messages.js";
-import { app, categoryOf, nameOfDay, nameOrId, page } from "./page.js";
+import { app, categoryOf, isForeign, nameOfDay, nameOrId, page } from "./page.js";
 import { isUnsettled } from "./pending.js";
 import { keep, recorded, sendNow, settling, waiting } from "./sending.js";
 import { t } from "./text.js";
@@ -29,16 +29,14 @@ export function billsAgree({ bills, month }, expenses) {
 }
 
 function inFlight(entries, epoch) {
-  return entries
-    .filter((held) => held.epoch === epoch && isUnsettled(held))
-    .map(({ body }) => JSON.parse(body));
+  return entries.filter((held) => held.epoch === epoch && isUnsettled(held)).map(requestOf);
 }
 
 // Those of this month that are neither recorded nor on their way to be.
 function dueBills() {
   const { month, bills } = page.bills;
 
-  if (page.ledger?.status !== "active" || !todayInTokyo().startsWith(month)) {
+  if (page.ledger?.status !== "active" || !ledgerDay().startsWith(month)) {
     return [];
   }
 
@@ -61,7 +59,7 @@ shifted.observe($("messages"));
 shifted.observe($("status").querySelector(".badges"));
 shifted.observe($("waiting"));
 
-const isCurrent = (epoch, month) => epoch === page.ledger?.epoch && todayInTokyo().startsWith(month);
+const isCurrent = (epoch, month) => epoch === page.ledger?.epoch && ledgerDay().startsWith(month);
 
 function makeBill(bill) {
   const { categoryId, merchant, amount } = bill;
@@ -78,7 +76,7 @@ function makeBill(bill) {
   const record =
     amount === null
       ? action(t.bill.enterAmount, whenCurrent(startBill))
-      : action(t.form.record(yen(amount)), whenCurrent(recordBill));
+      : action(t.form.record(money(amount)), whenCurrent(recordBill));
   record.setAttribute("aria-label", t.bill.action(merchant, record.textContent));
   const row = element("li", "bill");
   row.append(item, record);
@@ -92,11 +90,11 @@ function recordBill(bill, confirmed = false) {
   const matches = (entry) =>
     !entry.deletedAt && !entry.merchant && entry.categoryId === categoryId &&
     entry.amount === amount && entry.spentOn.startsWith(month);
-  // In the outbox a yuan amount is still in fen, not the ledger's yen.
-  const pendingMatch = (entry) => entry.currency !== "CNY" && matches(entry);
+  // Foreign amounts in the outbox have not yet been converted.
+  const pendingMatch = (entry) => !isForeign(entry) && matches(entry);
 
   function ask(possible, verify) {
-    const price = yen(amount);
+    const price = money(amount);
     const question = verify(nameOrId(categoryId), price, nameOfDay(possible.spentOn), merchant);
     askBefore(question, t.form.record(price), () => {
       if (isCurrent(epoch, month)) recordBill(bill, true);
@@ -128,7 +126,7 @@ function recordBill(bill, confirmed = false) {
   return settling(async () => {
     holdPage(); // what moves up now must not take the second half of a double tap
     const entry = await keep(
-      { billId: id, digits: String(amount), categoryId, merchant, spentOn: todayInTokyo() },
+      { billId: id, digits: digitsOf(amount), currency: baseCurrency, categoryId, merchant, spentOn: ledgerDay() },
       { canAdd, onBlocked },
     );
     if (entry !== null) {
@@ -141,7 +139,7 @@ function recordBill(bill, confirmed = false) {
 function startBill({ id, categoryId, merchant }) {
   if (!page.isBusy && !page.isStuck && page.ledger !== null) {
     clearNews();
-    fillForm(t.form.bill, { sourceId: id, isYuan: false, merchant, categoryId });
+    fillForm(t.form.bill, { sourceId: id, currency: baseCurrency, merchant, categoryId });
   }
 }
 

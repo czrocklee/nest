@@ -117,7 +117,7 @@ beforeEach(() => {
   };
   page = {
     me: { email: context.member },
-    ledger: { startMonth: "2026-12", epoch: context.epoch },
+    ledger: { startMonth: "2026-12", epoch: context.epoch, baseCurrency: "JPY" },
     categories: [{ id: 1, icon: "", name: "c" }],
     memories: { events: new Map() },
   };

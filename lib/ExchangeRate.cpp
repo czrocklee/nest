@@ -9,8 +9,10 @@
 #include <httplib.h>
 
 #include <algorithm>
-#include <cstdlib>
+#include <cstdint>
 #include <format>
+#include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -19,24 +21,19 @@ namespace nest
 {
   namespace
   {
-    constexpr std::int64_t kMicro = 1'000'000;
-    constexpr std::int64_t kFenPerYuan = 100;
+    constexpr std::int64_t kMaxRateMicro = 1'000'000'000;
     constexpr auto kHost = "api.frankfurter.dev";
 
     // How long a rate of an earlier day is used before asking for a newer one.
     constexpr auto kFreshFor = std::chrono::hours{1};
-
-    struct RatesReply final
-    {
-      glz::raw_json JPY{}; // its digits, since a double would not keep them
-    };
 
     struct RateReply final
     {
       glz::raw_json amount{};
       std::string base{};
       std::string date{};
-      RatesReply rates{};
+      // Keep the decimal digits rather than rounding through a double.
+      std::map<std::string, glz::raw_json, std::less<>> rates{};
     };
 
     struct RateOptions final : glz::opts
@@ -56,14 +53,14 @@ namespace nest
       return !text.empty() && std::ranges::all_of(text, [](char const c) { return c >= '0' && c <= '9'; });
     }
 
-    // A plain decimal below 1000 in millionths, rounded; empty when it is none.
+    // A plain decimal in millionths, rounded; empty when out of range.
     std::optional<std::int64_t> parseMicro(std::string_view const text)
     {
       auto const point = text.find('.');
       auto const whole = text.substr(0, point);
       auto const fraction = point == std::string_view::npos ? std::string_view{"0"} : text.substr(point + 1);
 
-      if (!isDigits(whole) || whole.size() > 3 || !isDigits(fraction))
+      if (!isDigits(whole) || whole.size() > 4 || !isDigits(fraction))
       {
         return std::nullopt;
       }
@@ -76,28 +73,27 @@ namespace nest
       }
 
       micro += fraction.size() > 6 && fraction[6] >= '5' ? 1 : 0;
-      return micro > 0 ? std::optional{micro} : std::nullopt;
+      return micro > 0 && micro <= kMaxRateMicro ? std::optional{micro} : std::nullopt;
     }
   } // namespace
 
-  std::int64_t toYen(std::int64_t const fen, ExchangeRate const& rate) noexcept
-  {
-    constexpr auto kDivisor = kMicro * kFenPerYuan;
-    auto const yen = std::max<std::int64_t>((std::abs(fen) * rate.micro + kDivisor / 2) / kDivisor, 1);
-    return fen < 0 ? -yen : yen;
-  }
-
-  Result<ExchangeRate> parseRate(std::string_view const json)
+  Result<ExchangeRate> parseRate(CurrencyPair const pair, std::string_view const json)
   {
     auto reply = RateReply{};
 
-    if (glz::read<RateOptions{{.error_on_unknown_keys = false}}>(reply, json) || reply.base != "CNY" ||
-        !isUnit(reply.amount.str))
+    if (glz::read<RateOptions{{.error_on_unknown_keys = false}}>(reply, json) ||
+        reply.base != currencyName(pair.from) || !isUnit(reply.amount.str))
     {
-      return makeError(Error::Code::Unavailable, "the rate service sent something else than a rate of CNY");
+      return makeError(Error::Code::Unavailable, "the rate service sent an unexpected base or amount");
     }
 
-    auto const optMicro = parseMicro(reply.rates.JPY.str);
+    auto const it = reply.rates.find(currencyName(pair.to));
+    if (it == reply.rates.end())
+    {
+      return makeError(Error::Code::Unavailable, "the rate service omitted the requested currency");
+    }
+
+    auto const optMicro = parseMicro(it->second.str);
     auto const optDate = parseDate(reply.date);
 
     if (!optMicro || !optDate)
@@ -108,7 +104,9 @@ namespace nest
     return ExchangeRate{.micro = *optMicro, .date = *optDate};
   }
 
-  Result<ExchangeRate> fetchRate(std::chrono::year_month_day const day, std::chrono::seconds const timeout)
+  Result<ExchangeRate> fetchRate(CurrencyPair const pair,
+                                 std::chrono::year_month_day const day,
+                                 std::chrono::seconds const timeout)
   {
     auto client = httplib::SSLClient{kHost, 443};
     client.enable_server_certificate_verification(true);
@@ -116,7 +114,8 @@ namespace nest
     client.set_read_timeout(timeout);
     client.set_max_timeout(timeout); // the one before is for each piece of the answer
 
-    auto const response = client.Get(std::format("/v1/{}?base=CNY&symbols=JPY", formatDate(day)));
+    auto const response = client.Get(
+      std::format("/v1/{}?base={}&symbols={}", formatDate(day), currencyName(pair.from), currencyName(pair.to)));
 
     if (!response)
     {
@@ -129,7 +128,7 @@ namespace nest
       return makeError(Error::Code::Unavailable, std::format("GET https://{}: HTTP {}", kHost, response->status));
     }
 
-    return parseRate(response->body);
+    return parseRate(pair, response->body);
   }
 
   RateBook::RateBook(RateFetcher fetch, std::chrono::seconds const restAfterFailure)
@@ -137,15 +136,18 @@ namespace nest
   {
   }
 
-  Result<ExchangeRate> RateBook::rateFor(std::chrono::year_month_day const day, std::chrono::sys_seconds const now)
+  Result<ExchangeRate> RateBook::rateFor(CurrencyPair const pair,
+                                         std::chrono::year_month_day const day,
+                                         std::chrono::sys_seconds const now)
   {
     auto const key = std::chrono::sys_days{day};
 
     {
       auto const lock = std::scoped_lock{_mutex};
-      auto const resting = _optFailedAt && now - *_optFailedAt < _restAfterFailure;
+      auto const& cache = _cache[pair];
+      auto const resting = cache.optFailedAt && now - *cache.optFailedAt < _restAfterFailure;
 
-      if (auto const it = _pages.find(key); it != _pages.end())
+      if (auto const it = cache.pages.find(key); it != cache.pages.end())
       {
         auto const& page = it->second;
         // The rate of the day itself stays the latest for it.
@@ -160,12 +162,13 @@ namespace nest
       }
     }
 
-    auto rateRes = _fetch(day);
+    auto rateRes = _fetch(pair, day);
 
     if (rateRes)
     {
       auto const age = key - std::chrono::sys_days{rateRes->date};
-      if (!rateRes->date.ok() || age < std::chrono::days{0} || age > kMaxRateAge)
+      if (rateRes->micro <= 0 || rateRes->micro > kMaxRateMicro || !rateRes->date.ok() || age < std::chrono::days{0} ||
+          age > kMaxRateAge)
       {
         rateRes = makeError(Error::Code::Unavailable, "the rate service has no usable rate for " + formatDate(day));
       }
@@ -173,20 +176,21 @@ namespace nest
 
     // A concurrent fetch may have published a newer quote while this one waited.
     auto const lock = std::scoped_lock{_mutex};
-    auto const it = _pages.find(key);
+    auto& cache = _cache[pair];
+    auto const it = cache.pages.find(key);
     if (!rateRes)
     {
-      _optFailedAt = std::max(now, _optFailedAt.value_or(now));
-      return it == _pages.end() ? rateRes : Result<ExchangeRate>{it->second.rate};
+      cache.optFailedAt = std::max(now, cache.optFailedAt.value_or(now));
+      return it == cache.pages.end() ? rateRes : Result<ExchangeRate>{it->second.rate};
     }
 
-    if (it != _pages.end() && (it->second.rate.date > rateRes->date ||
-                               (it->second.rate.date == rateRes->date && it->second.fetchedAt >= now)))
+    if (it != cache.pages.end() && (it->second.rate.date > rateRes->date ||
+                                    (it->second.rate.date == rateRes->date && it->second.fetchedAt >= now)))
     {
       return it->second.rate;
     }
 
-    _pages.insert_or_assign(key, Page{.rate = *rateRes, .fetchedAt = now});
+    cache.pages.insert_or_assign(key, Page{.rate = *rateRes, .fetchedAt = now});
     return rateRes;
   }
 } // namespace nest

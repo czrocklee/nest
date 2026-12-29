@@ -8,6 +8,7 @@
 #include <SQLiteCpp/Database.h>
 #include <catch2/catch_test_macros.hpp>
 
+#include <cstdlib>
 #include <filesystem>
 #include <memory>
 #include <random>
@@ -23,13 +24,14 @@ namespace nest::test
     return res.error().code;
   }
 
-  // Owns a throwaway directory under the system temp dir for one test case.
   class TempDirectory final
   {
   public:
     TempDirectory()
-      : _path{std::filesystem::temp_directory_path() / ("nest-test-" + std::to_string(std::random_device{}()))}
     {
+      auto const* const root = std::getenv("TEST_TMPDIR");
+      _path = root != nullptr && *root != '\0' ? std::filesystem::path{root} : std::filesystem::temp_directory_path();
+      _path /= "nest-test-" + std::to_string(std::random_device{}());
       std::filesystem::create_directories(_path);
     }
 

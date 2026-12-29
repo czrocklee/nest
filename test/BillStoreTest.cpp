@@ -36,7 +36,7 @@ namespace
 
   bool isRecorded(LedgerFixture& ledger, std::chrono::year_month const month = kFebruary)
   {
-    return BillStore{ledger.connection()}.list(month).value().at(0).isRecorded;
+    return BillStore{ledger.connection()}.list(month).value().rows.at(0).isRecorded;
   }
 
   std::string dump(LedgerFixture& ledger)
@@ -49,6 +49,10 @@ namespace
 TEST_CASE("BillStore - a bill is recorded once its month has an entry of the category and merchant")
 {
   auto ledger = LedgerFixture{kJanuary};
+  auto const empty = BillStore{ledger.connection()}.list(kFebruary);
+  REQUIRE(empty.has_value());
+  CHECK(empty->optEpoch == ledger.epoch());
+  CHECK(empty->rows.empty());
   REQUIRE(BillStore{ledger.connection()}.put(swimming(), ledger.writer(kToday)).has_value());
   CHECK_FALSE(isRecorded(ledger));
 

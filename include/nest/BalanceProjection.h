@@ -10,11 +10,12 @@
 #include <chrono>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace nest
 {
-  // One month's balance in yen (design §8.2).
+  // One month's balance in the ledger's minor units (design §8.2).
   struct Balance final
   {
     std::int64_t base = 0;
@@ -27,11 +28,12 @@ namespace nest
 
   struct BalanceProjection final
   {
+    std::string epoch{};
     std::chrono::year_month startMonth{};
     std::optional<Balance> optBalance{}; // empty while the ledger has not started
   };
 
-  // What one month allowed and what it came to, in yen.
+  // What one month allowed and what it came to, in the ledger's minor units.
   struct MonthSpending final
   {
     std::chrono::year_month month{};
@@ -41,6 +43,7 @@ namespace nest
 
   struct SpendingTrend final
   {
+    std::string epoch{};
     std::chrono::year_month startMonth{};
     std::vector<MonthSpending> months{}; // empty while the ledger has not started
   };

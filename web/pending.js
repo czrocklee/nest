@@ -216,7 +216,7 @@ export const isUnsettled = ({ review }) => review === undefined || review.kind =
 
 // One member's entries that are not known to be recorded, the oldest first. An
 // entry is a frozen request (entry.js) with its category name: {member, epoch,
-// requestId, body, categoryName}. Any of them may have reached the server, so
+// requestId, body, categoryName, baseCurrency}. Any may have reached the server, so
 // only its word takes one out. Once it has said that an entry can never be
 // stored, or not as it is, review holds why and a person has to settle it:
 // {kind: "restored"}, {kind: "conflict", expense}, {kind: "refused", code} or

@@ -9,6 +9,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <chrono>
+#include <utility>
 
 using namespace std::chrono_literals;
 using nest::test::codeOf;
@@ -60,6 +61,33 @@ TEST_CASE("LedgerStore - setup writes ledger, first budget change and one audit 
   auto const readRes = store.read(kJanuary);
   REQUIRE(readRes.has_value());
   CHECK(readRes->optEpoch == res->optEpoch);
+  CHECK(readRes->baseCurrency == nest::Currency::Jpy);
+}
+
+TEST_CASE("LedgerStore - setup stores and audits the base currency without scaling the budget")
+{
+  using enum nest::Currency;
+  for (auto const& [currency, code] : {std::pair{Jpy, "JPY"},
+                                       std::pair{Cny, "CNY"},
+                                       std::pair{Usd, "USD"},
+                                       std::pair{Eur, "EUR"},
+                                       std::pair{Gbp, "GBP"}})
+  {
+    auto database = nest::test::TestDatabase{};
+    auto& connection = database.connection();
+    auto store = nest::LedgerStore{connection};
+    auto request = setupRequest(100'000'000);
+    request.baseCurrency = currency;
+    auto const setup = store.setup(request, kDecember);
+    REQUIRE(setup.has_value());
+    CHECK(setup->baseCurrency == currency);
+    auto const state = store.read(kJanuary);
+    REQUIRE(state.has_value());
+    CHECK(state->baseCurrency == currency);
+    CHECK(connection.execAndGet("SELECT amount FROM budget_change").getInt64() == 100'000'000);
+    CHECK(connection.execAndGet("SELECT after_json ->> 'baseCurrency' FROM audit_log WHERE command = 'ledger.setup'")
+            .getString() == code);
+  }
 }
 
 TEST_CASE("LedgerStore - a start month after the current month is not started")

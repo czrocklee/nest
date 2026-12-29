@@ -63,14 +63,23 @@ export const longDay = formatter({ year: "numeric", month: "short", day: "numeri
 const range = new Intl.DateTimeFormat(t.tag, { timeZone: "UTC", year: "numeric", month: "short", day: "numeric" });
 export const dateRange = (from, to) => range.formatRange(new Date(from), new Date(to));
 
-// Of an instant, as "14:05" where the household lives.
-const formatTime = new Intl.DateTimeFormat(t.tag, {
-  timeZone: "Asia/Tokyo",
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23",
-});
-export const timeOf = (at) => formatTime.format(new Date(at));
+// The household's day and clock follow the server, not the device or the currency.
+const calendarFor = (timeZone) =>
+  new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" });
+let zone, calendar, clock;
+export function setTimeZone(timeZone) {
+  if (timeZone === zone) return;
+  calendar = calendarFor(timeZone);
+  clock = new Intl.DateTimeFormat(t.tag, { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  zone = timeZone;
+}
+setTimeZone("Asia/Tokyo");
+export const timeOf = (at) => clock.format(new Date(at));
+export function ledgerDay(now = new Date(), timeZone = zone) {
+  const dates = timeZone === zone ? calendar : calendarFor(timeZone);
+  const parts = Object.fromEntries(dates.formatToParts(now).map(({ type, value }) => [type, value]));
+  return `${parts.year}-${parts.month}-${parts.day}`;
+}
 
 // Of a month, as "Dec" and "Dec 2026".
 const formatMonth = formatter({ month: "short" });

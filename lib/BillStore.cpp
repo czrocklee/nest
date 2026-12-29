@@ -10,6 +10,7 @@
 
 #include <SQLiteCpp/Exception.h>
 #include <SQLiteCpp/Statement.h>
+#include <SQLiteCpp/Transaction.h>
 #include <SQLiteCpp/VariadicBind.h>
 
 #include <algorithm>
@@ -119,11 +120,12 @@ namespace nest
     }
   }
 
-  Result<std::vector<Bill>> BillStore::list(std::chrono::year_month const month) const
+  Result<LedgerList<Bill>> BillStore::list(std::chrono::year_month const month) const
   {
     try
     {
-      return readBills(_connection, month);
+      auto const snapshot = SQLite::Transaction{_connection, SQLite::TransactionBehavior::DEFERRED};
+      return LedgerList<Bill>{.optEpoch = detail::readEpoch(_connection), .rows = readBills(_connection, month)};
     }
     catch (SQLite::Exception const& exception)
     {

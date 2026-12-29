@@ -27,6 +27,7 @@ namespace nest
 
   struct AuditPage final
   {
+    std::optional<std::string> optEpoch{};
     std::vector<AuditEntry> entries{}; // the latest first
     bool hasOlder = false;
   };

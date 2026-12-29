@@ -11,9 +11,9 @@ import {
   enteredAmount,
   groupDigits,
   isSameContent,
+  ledgerDay,
+  maxEnteredAmount,
   parseAmount,
-  parseFen,
-  todayInTokyo,
 } from "./entry.js";
 import { guardEdits } from "./sheets.js";
 import { t } from "./text.js";
@@ -23,8 +23,8 @@ const isUnanswered = ({ state }) => state === "open" || state === "lost";
 // Whether two versions of an entry have the same content.
 const isSameStored = (one, other) => isSameContent(one, { ...other, merchant: other.merchant ?? "" });
 
-// call(path, context, options) asks the server and label(expense) names an
-// entry. The page shows two kinds of messages, which can stand side by side:
+// call(path, context, options) asks the server and label(expense, context)
+// names an entry. The following messages can stand side by side:
 // - onDone({kind, expense, context, order}) tells of a change that is in the
 //   ledger, unless a later version is known. onOvertaken(expense, context) ends
 //   that message once one is. Changes tapped later have a higher order.
@@ -61,8 +61,10 @@ export function createEditor({
     const key = keyOf(expense, context);
 
     if (!records.has(key)) {
-      const { member, epoch } = context; // not the whole pending request
-      records.set(key, { context: { member, epoch }, latest: expense, seen: new Map(), changes: [] });
+      // A receipt can arrive before the ledger does.
+      const { baseCurrency, startMonth, timeZone } = page.ledger ?? {};
+      const source = { baseCurrency, startMonth, timeZone, ...context };
+      records.set(key, { context: source, latest: expense, seen: new Map(), changes: [] });
     }
 
     return records.get(key);
@@ -156,9 +158,9 @@ export function createEditor({
     changes.find(({ state, before }) => state === "done" && before.version === version);
 
   // Whether the version after the one it was made against is known and another.
-  function isRuledOut({ seen }, { before, kind, typed }) {
+  function isRuledOut({ seen, context }, { before, kind, typed }) {
     const next = seen.get(before.version + 1);
-    return next !== undefined && classifyVersion(next, before, kind, typed) === "changed";
+    return next !== undefined && classifyVersion(next, before, kind, typed, context.baseCurrency) === "changed";
   }
 
   // Whether a change may be in the ledger without the page knowing. Another one
@@ -183,12 +185,12 @@ export function createEditor({
     const refused = unread.findLast(({ state }) => state === "refused");
     let text = null;
     if (refused !== undefined) {
-      text = `${refusalOf(refused, latest)}${t.aside(label(latest))}`;
+      text = `${refusalOf(refused, latest)}${t.aside(label(latest, context))}`;
     } else {
       const doubts = unread.filter(isInDoubt);
       if (doubts.length > 0) {
         const isLate = doubts.some(({ before }) => before.version === latest.version);
-        text = t.editor[isLate ? "lateDoubt" : "doubt"](label(latest));
+        text = t.editor[isLate ? "lateDoubt" : "doubt"](label(latest, context));
       }
     }
 
@@ -213,8 +215,11 @@ export function createEditor({
     }, duration);
   }
 
-  const isYuan = () => session.filled.currency === "CNY";
-  const typedAmount = () => (isYuan() ? parseFen : parseAmount)($("editor-amount").value);
+  function typedAmount() {
+    const { currency } = session.filled;
+    const max = maxEnteredAmount(currency, session.record.context.baseCurrency);
+    return parseAmount($("editor-amount").value, max, currency);
+  }
 
   // A refund stays one, and an entry keeps its currency.
   const content = (amount = typedAmount()) => ({
@@ -231,7 +236,10 @@ export function createEditor({
     const { record, last, expense, news } = session;
 
     if (last?.state === "open") return t.editor.saving;
-    if (last?.state === "refused") return refusalOf(last, expense);
+    if (last?.state === "refused") {
+      const message = refusalOf(last, expense);
+      return session.isOver && isTyped() ? t.editor.keepChanges(message) : message;
+    }
     if (last) return t.editor.unknown;
     if (news) return news;
     if (record.latest.version > expense.version) return t.editor.justChanged;
@@ -251,7 +259,12 @@ export function createEditor({
     const isHeld = isBusy || isOver || stuck || holds > 0;
     const amount = typedAmount();
     const fields = content(amount);
-    const isValid = amount !== null && $("editor-date").validity.valid;
+    // A receipt may have opened this dialog before its ledger was read.
+    const { startMonth, timeZone } = page.ledger?.epoch === record.context.epoch ? page.ledger : record.context;
+    const date = $("editor-date");
+    date.min = startMonth ? `${startMonth}-01` : "";
+    date.max = timeZone ? ledgerDay(new Date(), timeZone) : "";
+    const isValid = amount !== null && date.validity.valid;
     const isMine = expense.createdBy === page.me.email;
     const edited = isTyped(fields);
     const canChange = !isHeld && replaces === null;
@@ -259,9 +272,8 @@ export function createEditor({
     const canReuse = !isDeleted && expense.amount >= 0;
     $("editor-title").textContent =
       t.editor[isDeleted ? "titleDeleted" : expense.amount < 0 ? "titleRefund" : "title"];
-    $("editor-summary").textContent = isMine
-      ? t.editor.mine(label(expense))
-      : t.editor.byOther(expense.createdByName, label(expense));
+    const summary = label(expense, record.context);
+    $("editor-summary").textContent = isMine ? t.editor.mine(summary) : t.editor.byOther(expense.createdByName, summary);
     $("editor-status").textContent = stuck && !isBusy ? t.dialog.stuck : status();
     // What was typed before the deletion was known stays in sight.
     $("editor-fields").hidden = isDeleted && !edited;
@@ -273,7 +285,7 @@ export function createEditor({
     $("editor-return").hidden = !canReuse;
     // What is typed here would be lost, and an entry under way has the form.
     $("editor-return").disabled = !canLeave || $("entry").disabled;
-    $("editor-bill").hidden = !canReuse || expense.merchant === null || expense.currency === "CNY";
+    $("editor-bill").hidden = !canReuse || expense.merchant === null || expense.currency !== record.context.baseCurrency;
     $("editor-bill").disabled = !canLeave;
     $("editor-restore").hidden = !isDeleted;
     $("editor-restore").disabled = isHeld;
@@ -304,12 +316,10 @@ export function createEditor({
     // The amount's unit and sign belong to the fields, not the version being replaced.
     session.filled = expense;
     session.base = expense; // updated on explicit confirmation, even when the fields stay
-    $("editor-unit").textContent = isYuan() ? t.editor.yuan : t.amount;
-    $("editor-amount").value = groupDigits(digitsOf(enteredAmount(expense), isYuan()));
+    $("editor-unit").textContent = expense.currency === "CNY" ? t.editor.yuan : `${t.amount} (${expense.currency})`;
+    $("editor-amount").value = groupDigits(digitsOf(enteredAmount(expense), expense.currency));
     $("editor-merchant").value = expense.merchant ?? "";
     $("editor-note").value = expense.note;
-    $("editor-date").min = `${page.ledger?.startMonth ?? expense.spentOn.slice(0, 7)}-01`;
-    $("editor-date").max = todayInTokyo();
     $("editor-date").value = expense.spentOn;
     fillEvents(expense.eventId);
     const { categoryId } = expense;
@@ -400,7 +410,7 @@ export function createEditor({
   // Takes in the answer to a change; returns whether it is news of a success.
   function settleChange(record, change, reply) {
     const { kind, before, typed } = change;
-    const outcome = classifyChange(reply, before, kind, typed);
+    const outcome = classifyChange(reply, before, kind, typed, record.context.baseCurrency);
     if (outcome === "done") {
       const current = reply.status === 409 ? reply.body.expense : reply.body;
       change.state = "done";
@@ -443,7 +453,7 @@ export function createEditor({
       // The fields came from an older version: saving them would put back
       // content the member did not type here.
       if (!isConfirmed && !isSameStored(mine.base, before)) {
-        Object.assign(mine, { last: null, replaces: "save", news: t.editor.changedMeanwhile(label(before)) });
+        Object.assign(mine, { last: null, replaces: "save", news: t.editor.changedMeanwhile(label(before, context)) });
         settle(kConflictMs);
         render();
         return;
@@ -486,7 +496,7 @@ export function createEditor({
           latest.deletedAt !== null
             ? t.editor.restoredThenDeleted
             : isOther
-              ? t.editor.restoredOther(label(latest))
+              ? t.editor.restoredOther(label(latest, context))
               : t.editor.restored;
         // Replacing what someone else wrote takes a decision of its own.
         Object.assign(session, { expense: latest, last: null, news, replaces: isOther ? "save" : null });

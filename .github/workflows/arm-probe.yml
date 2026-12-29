@@ -1,0 +1,127 @@
+name: Nest native ARM64 probe
+
+on:
+  push:
+    branches: [ci/nest-arm64-probe]
+
+permissions:
+  contents: read
+
+jobs:
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          enable_kvm: false
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            sandbox = true
+      - name: Check the native builder and baseline
+        run: |
+          set -euo pipefail
+          uname -m | grep -Fx aarch64
+          nix config show system | grep -Fx aarch64-linux
+          nix config show sandbox | grep -Fx true
+          nix --version
+          df -h /
+          nix flake check --no-build --no-write-lock-file
+          nix develop .#nest -c true
+          old=$(nix build --offline --no-link --print-out-paths --cores 3 -L .#nest)
+          echo "CMAKE_PACKAGE=$old" >> "$GITHUB_ENV"
+      - name: Fetch the pinned Git module and test the development build
+        run: |
+          set -euo pipefail
+          nix develop .#bazel -c g++ --version
+          nix develop .#bazel -c bazel --version
+          nix develop .#bazel -c bazel test --jobs=3 --nocache_test_results //...
+          grep '1336 assertions in 106 test cases' bazel-testlogs/core_tests/test.log
+          grep '624 assertions in 47 test cases' bazel-testlogs/app_tests/test.log
+          grep 'pass 154' bazel-testlogs/web_tests/test.log
+          checks=$(grep -c '^PASS ' bazel-testlogs/cli/test.log)
+          echo "CLI checks: $checks"
+          test "$checks" = 483
+      - name: Independently measure the native vendor hash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('flake.nix')
+          text = p.read_text()
+          anchor = '    vendorHashes.x86_64-linux = '
+          assert text.count(anchor) == 1 and 'vendorHashes.aarch64-linux' not in text
+          p.write_text(text.replace(anchor, '    vendorHashes.aarch64-linux = nixpkgs.lib.fakeHash;\n' + anchor))
+          PY
+          log="$RUNNER_TEMP/vendor.log"
+          if nix build --no-link --no-write-lock-file -L .#nest-bazel.vendor >"$log" 2>&1; then
+            echo 'Unexpected vendor success with a fake hash' >&2
+            exit 1
+          fi
+          tail -n 40 "$log"
+          grep -q 'All external dependencies for the requested targets vendored successfully' "$log"
+          grep -q 'hash mismatch in fixed-output derivation' "$log"
+          python3 - "$log" <<'PY'
+          from pathlib import Path
+          import re, sys
+          digest, = re.findall(r'^\s*got:\s*(sha256-[A-Za-z0-9+/]{43}=)\s*$', Path(sys.argv[1]).read_text(), re.M)
+          print('Native ARM64 vendor:', digest)
+          p = Path('flake.nix')
+          text = p.read_text()
+          if f'vendorHashes.x86_64-linux = "{digest}";' not in text:
+              raise SystemExit('New vendor tree: stop for independent input review before using it')
+          p.write_text(text.replace('vendorHashes.aarch64-linux = nixpkgs.lib.fakeHash;', f'vendorHashes.aarch64-linux = "{digest}";'))
+          PY
+          git diff -- flake.nix
+          git diff --exit-code -- flake.lock MODULE.bazel.lock
+          nix flake check --no-build --no-write-lock-file
+          nix develop .#nest-bazel -c true
+      - name: Build, test and rebuild offline
+        run: |
+          set -euo pipefail
+          flags=(--offline --no-link --no-write-lock-file --print-out-paths --cores 3 -L)
+          new=$(nix build "${flags[@]}" .#nest-bazel)
+          nix build "${flags[@]}" --rebuild .#nest-bazel
+          echo "BAZEL_PACKAGE=$new" >> "$GITHUB_ENV"
+      - name: Check the installed application and runtime closure
+        run: |
+          set -euo pipefail
+          old=$CMAKE_PACKAGE
+          new=$BAZEL_PACKAGE
+          test "$old" != "$new"
+          diff -qr "$old/share" "$new/share"
+          inspect() {
+            local pkg=$1 prefix=$2
+            (cd "$pkg" && find . -printf '%m %y %p\n' | sort) > "$prefix.files"
+            nix-store -q --references "$pkg" | sort > "$prefix.refs"
+            nix-store -qR "$pkg" | grep -Fvx "$pkg" | sort > "$prefix.closure"
+          }
+          inspect "$old" "$RUNNER_TEMP/cmake"
+          inspect "$new" "$RUNNER_TEMP/bazel"
+          for part in files refs closure; do
+            diff -u "$RUNNER_TEMP/cmake.$part" "$RUNNER_TEMP/bazel.$part"
+          done
+          grep -c ' f ' "$RUNNER_TEMP/bazel.files"
+          sort "$RUNNER_TEMP/bazel.closure"
+          nix path-info -S "$old" "$new"
+          for bin in "$new"/bin/*; do
+            readelf -hW "$bin" | grep 'Machine:.*AArch64'
+            readelf -dW "$bin" | grep -E 'NEEDED|RUNPATH|RPATH|FLAGS'
+            if readelf -dW "$bin" | grep -E 'runfiles|_solib|[$]ORIGIN'; then exit 1; fi
+          done
+          root=$PWD
+          cd "$RUNNER_TEMP"
+          env -i TMPDIR="$RUNNER_TEMP" "$(command -v python3)" -I "$root/test/integration/cli_test.py" \
+            "$new/bin/nest-server" "$new/bin/nest-admin" "$new/share/nest/web" \
+            "$root/bazel-bin/nest-test-server" "$root/bazel-bin/nest-test-access"
+          cd "$root"
+          check=$(mktemp -d)
+          mkdir -p "$check/test"
+          cp -r test/web "$check/test/web"
+          cp -r "$new/share/nest/web" "$check/web"
+          nix develop .#bazel -c node --test "$check"/test/web/*.test.mjs
+      - name: Reopen a synthetic ledger with CMake, Bazel and CMake again
+        run: python3 -IB .github/probe/check.py "$CMAKE_PACKAGE" "$BAZEL_PACKAGE"

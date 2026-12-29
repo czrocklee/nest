@@ -44,9 +44,12 @@
           <input id="merchant" maxlength="64" data-placeholder="form.newMerchant" data-label="merchant" autocomplete="off" enterkeyhint="done" />
         </div>
         <div id="figures" class="row">
-          <button type="button" id="show-days" aria-expanded="false" aria-controls="days"></button>
-          <button type="button" id="mark" hidden></button>
-          <div id="amount" class="muted"><span id="sign"></span><button type="button" id="currency">¥</button><output id="digits">0</output></div>
+          <div id="when">
+            <button type="button" id="show-days" aria-expanded="false" aria-controls="days"></button>
+            <button type="button" id="mark" hidden></button>
+          </div>
+          <select id="currency-code" data-label="form.currency" autocomplete="off"></select>
+          <div id="amount" class="muted"><button type="button" id="currency"></button><span id="sign"></span><span id="amount-unit"></span><output id="digits">0</output></div>
           <div id="days" role="group" data-label="date" hidden>
             <label id="date-field"><span data-text="form.otherDate"></span><input type="date" id="date" /></label>
           </div>
@@ -79,7 +82,8 @@
       <p class="muted" data-text="setup.explanation"></p>
       <fieldset id="setup-fields">
         <label><span data-text="setup.start"></span> <select id="setup-month"></select></label>
-        <label><span data-text="setup.budget"></span> <input id="setup-budget" inputmode="numeric" autocomplete="off" data-placeholder="setup.hint" /></label>
+        <label><span data-text="setup.currency"></span> <select id="setup-currency"></select></label>
+        <label><span data-text="setup.budget"></span> <input id="setup-budget" inputmode="decimal" autocomplete="off" data-placeholder="setup.hint" /></label>
       </fieldset>
       <p id="setup-note" class="muted"></p>
       <p id="setup-status" class="warn" role="status"></p>
@@ -144,7 +148,7 @@
     </footer>
     <section id="search" data-label="search.title" hidden>
       <div class="row">
-        <input type="search" id="search-text" maxlength="64" data-placeholder="search.hint" data-label="search.title" autocomplete="off" enterkeyhint="search" />
+        <input type="search" id="search-text" maxlength="64" data-placeholder="search.title" data-label="search.title" aria-describedby="search-status" autocomplete="off" enterkeyhint="search" />
         <button type="button" id="close-search" data-text="close"></button>
       </div>
       <p id="search-status" class="muted" role="status"></p>
@@ -197,7 +201,7 @@
         <fieldset id="budget-fields">
           <ul id="budget-changes"></ul>
           <label><span data-text="budget.from"></span> <input type="month" id="budget-month" placeholder="2027-01" required /></label>
-          <label><span data-text="budget.monthly"></span> <input id="budget-amount" inputmode="numeric" autocomplete="off" data-placeholder="budget.hint" /></label>
+          <label><span data-text="budget.monthly"></span> <input id="budget-amount" inputmode="decimal" autocomplete="off" data-placeholder="budget.hint" /></label>
         </fieldset>
         <p id="budget-preview" role="status"></p>
         <p id="budget-status" class="warn" role="status"></p>
@@ -214,7 +218,7 @@
         <h2 id="adjustment-title" tabindex="-1" autofocus></h2>
         <p class="muted" data-text="adjustment.explanation"></p>
         <fieldset id="adjustment-fields">
-          <label><span data-text="amount"></span> <input id="adjustment-amount" inputmode="numeric" autocomplete="off" /></label>
+          <label><span data-text="amount"></span> <input id="adjustment-amount" inputmode="decimal" autocomplete="off" /></label>
           <div class="ways" role="radiogroup" data-label="adjustment.ways">
             <label><input type="radio" name="way" id="adjustment-in" checked /><span data-text="adjustment.in"></span></label>
             <label><input type="radio" name="way" id="adjustment-out" /><span data-text="adjustment.out"></span></label>
@@ -237,7 +241,7 @@
         <p id="bill-name"></p>
         <p class="muted" data-text="bill.explanation"></p>
         <fieldset id="bill-fields">
-          <label><span data-text="amount"></span> <input id="bill-amount" inputmode="numeric" autocomplete="off" data-placeholder="bill.hint" /></label>
+          <label><span data-text="amount"></span> <input id="bill-amount" inputmode="decimal" autocomplete="off" data-placeholder="bill.hint" /></label>
         </fieldset>
         <p id="bill-status" class="warn" role="status"></p>
         <button type="button" id="bill-skip" data-text="bill.skip"></button>

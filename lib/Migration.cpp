@@ -26,6 +26,7 @@ namespace nest
 CREATE TABLE ledger (
   id              INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
   start_month     TEXT    NOT NULL CHECK (start_month GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]'),
+  base_currency   TEXT    NOT NULL DEFAULT 'JPY' CHECK (base_currency IN ('JPY', 'CNY', 'USD', 'EUR', 'GBP')),
   budget_revision INTEGER NOT NULL DEFAULT 1,
   epoch           TEXT    NOT NULL,
   restored_from   TEXT,
@@ -73,9 +74,10 @@ CREATE TABLE expense (
   request_id   TEXT    NOT NULL UNIQUE,
   request_hash TEXT    NOT NULL,
   amount       INTEGER NOT NULL CHECK (amount <> 0 AND amount BETWEEN -10000000 AND 10000000),
-  currency     TEXT    NOT NULL DEFAULT 'JPY' CHECK (currency IN ('JPY', 'CNY')),
-  original_amount INTEGER CHECK (original_amount <> 0 AND original_amount BETWEEN -50000000 AND 50000000),
-  rate_micro   INTEGER CHECK (rate_micro > 0),
+  currency     TEXT    NOT NULL DEFAULT 'JPY' CHECK (currency IN ('JPY', 'CNY', 'USD', 'EUR', 'GBP')),
+  original_amount INTEGER CHECK (original_amount <> 0 AND original_amount BETWEEN -50000000 AND 50000000
+                                 AND (currency <> 'JPY' OR original_amount BETWEEN -10000000 AND 10000000)),
+  rate_micro   INTEGER CHECK (rate_micro BETWEEN 1 AND 1000000000),
   rate_date    TEXT    CHECK (rate_date GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]'),
   category_id  INTEGER NOT NULL REFERENCES category(id),
   event_id     TEXT    REFERENCES life_event(id),
@@ -88,14 +90,27 @@ CREATE TABLE expense (
   updated_by   TEXT    NOT NULL,
   updated_at   TEXT    NOT NULL,
   deleted_at   TEXT,
-  CHECK ((currency = 'JPY') = (original_amount IS NULL)
-         AND (original_amount IS NULL) = (rate_micro IS NULL)
+  CHECK ((original_amount IS NULL) = (rate_micro IS NULL)
          AND (rate_micro IS NULL) = (rate_date IS NULL)),
   CHECK (original_amount IS NULL OR (original_amount > 0) = (amount > 0))
 ) STRICT)sql",
+      // SQLite CHECK constraints cannot read the ledger's base currency.
+      R"sql(
+CREATE TRIGGER expense_currency_insert BEFORE INSERT ON expense
+WHEN (NEW.currency = (SELECT base_currency FROM ledger)) IS NOT (NEW.original_amount IS NULL)
+BEGIN
+  SELECT RAISE(ABORT, 'expense conversion does not match the ledger currency');
+END)sql",
+      R"sql(
+CREATE TRIGGER expense_currency_update BEFORE UPDATE OF currency, original_amount ON expense
+WHEN (NEW.currency = (SELECT base_currency FROM ledger)) IS NOT (NEW.original_amount IS NULL)
+BEGIN
+  SELECT RAISE(ABORT, 'expense conversion does not match the ledger currency');
+END)sql",
       // Keep the list's tie-breaker before amount so the same index also serves the sums.
       "CREATE INDEX expense_spent_on ON expense(spent_on, id, amount) WHERE deleted_at IS NULL",
       "CREATE INDEX expense_created ON expense(created_at) WHERE deleted_at IS NULL",
+      "CREATE INDEX expense_rate ON expense(currency, rate_date DESC, updated_at DESC) WHERE rate_date IS NOT NULL",
       "CREATE INDEX expense_event ON expense(event_id, amount) "
       "WHERE event_id IS NOT NULL AND deleted_at IS NULL",
       "CREATE INDEX expense_merchant ON expense(category_id, merchant COLLATE NOCASE) "
@@ -167,7 +182,7 @@ INSERT INTO category (name, icon, sort_order) VALUES
   ('旅行', '🧳', 14),
   ('人情', '🎁', 15),
   ('保险', '☂️', 16),
-  ('故乡纳税', '🏡', 17),
+  ('税费', '🏡', 17),
   ('零用现金', '💴', 18),
   ('其他', '📌', 19))sql",
     });
@@ -175,8 +190,8 @@ INSERT INTO category (name, icon, sort_order) VALUES
     // One query per table naming every column the application reads or
     // writes, so a foreign file that merely claims user_version 1 fails fast.
     constexpr auto kSchemaV1Probes = std::to_array<std::string_view>({
-      "SELECT id, start_month, budget_revision, epoch, restored_from, restored_at, created_by, created_at "
-      "FROM ledger LIMIT 0",
+      "SELECT id, start_month, base_currency, budget_revision, epoch, restored_from, restored_at, created_by, "
+      "created_at FROM ledger LIMIT 0",
       "SELECT effective_month, amount, set_by, set_at FROM budget_change LIMIT 0",
       "SELECT id, request_id, name, icon, sort_order, version FROM category LIMIT 0",
       "SELECT month, text, version FROM month_memory LIMIT 0",
@@ -251,7 +266,8 @@ INSERT INTO category (name, icon, sort_order) VALUES
           return makeError(
             Error::Code::Conflict,
             std::format(
-              "not a Nest database: version 0 but {} existing schema objects; refusing to modify it", objects));
+              "not a Nest database: schema version is 0 but the file contains {} schema objects; refusing to modify it",
+              objects));
         }
 
         return DatabaseKind::Empty;

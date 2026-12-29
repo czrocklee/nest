@@ -1,7 +1,7 @@
 import { $, askBefore, element } from "./dom.js";
-import { todayInTokyo, yen } from "./entry.js";
+import { ledgerDay, money } from "./entry.js";
 import { toast } from "./messages.js";
-import { app, call, nameOrId, page, read } from "./page.js";
+import { app, call, nameOrId, page, read, refreshIfReplaced } from "./page.js";
 import { outcomeOf } from "./settings.js";
 import { guardEdits } from "./sheets.js";
 import { longMonth, shortDay, t } from "./text.js";
@@ -79,7 +79,7 @@ function open(item) {
 
 export const editMonth = (month) => open(page.memories.notes.find((note) => note.month === month) ?? { month, version: 0 });
 export const editEvent = (event) => open(event ?? {
-  id: crypto.randomUUID(), startsOn: todayInTokyo(), endsOn: todayInTokyo(), version: 0,
+  id: crypto.randomUUID(), startsOn: ledgerDay(), endsOn: ledgerDay(), version: 0,
 });
 
 async function save(remove = false) {
@@ -166,10 +166,11 @@ async function chooseMonth() {
     return;
   }
   const ticket = ++form.read;
+  const stale = () => batch !== form || ticket !== form.read || !current(form) || !$("assign").open;
   $("assign-status").textContent = t.loading;
   try {
-    const { expenses } = await read(`/api/expenses?month=${month}`);
-    if (batch !== form || ticket !== form.read || !current(form)) return;
+    const { expenses } = await read(`/api/expenses?month=${month}`, form.epoch);
+    if (stale()) return;
     for (const { id, version, spentOn, eventId, merchant, categoryId, amount } of expenses) {
       if (eventId || spentOn < startsOn || spentOn > endsOn) continue;
       const label = element("label");
@@ -180,12 +181,12 @@ async function chooseMonth() {
         else form.selected.delete(id);
         countSelected();
       });
-      label.append(box, element("span", "", `${shortDay(spentOn)} · ${merchant ?? nameOrId(categoryId)}`), element("b", "", yen(amount)));
+      label.append(box, element("span", "", `${shortDay(spentOn)} · ${merchant ?? nameOrId(categoryId)}`), element("b", "", money(amount)));
       list.append(label);
     }
     $("assign-status").textContent = list.childElementCount ? "" : t.memory.noChoices;
-  } catch {
-    if (batch === form && ticket === form.read) $("assign-status").textContent = t.session.unread;
+  } catch (error) {
+    if (!stale() && !refreshIfReplaced(error)) $("assign-status").textContent = t.session.unread;
   }
 }
 

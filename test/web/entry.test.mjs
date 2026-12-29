@@ -4,9 +4,11 @@ import { test } from "node:test";
 import "./chinese.mjs";
 import {
   amountOf,
+  baseOf,
   classifyAbandon,
   classifyChange,
   classifyReply,
+  configureLedger,
   convertDigits,
   daysBefore,
   describeBalance,
@@ -21,15 +23,16 @@ import {
   isSameMerchant,
   monthWithin,
   parseAmount,
-  parseFen,
+  parseBudget,
   pressKey,
   regroup,
+  requestOf,
   shiftMonth,
   summarizeSamples,
-  todayInTokyo,
+  ledgerDay,
   total,
-  toYen,
-  yen,
+  toBase,
+  money,
 } from "../../web/entry.js";
 import { weekdayOf } from "../../web/text.js";
 
@@ -47,13 +50,17 @@ const stored = {
   deletedAt: null,
 };
 const inYuan = { currency: "CNY", amount: 2084, originalAmount: 1280 };
-const type = (keys, isYuan) => keys.reduce((digits, key) => pressKey(digits, key, isYuan), "");
+const type = (keys, currency) => keys.reduce((digits, key) => pressKey(digits, key, currency), "");
 const json = (status, body) => ({ status, body });
 const error = (status, code) => json(status, { error: { code, message: "" } });
 
-test("today is the Tokyo date whatever the phone's time zone", () => {
-  assert.equal(todayInTokyo(new Date("2027-01-31T14:59:59Z")), "2027-01-31");
-  assert.equal(todayInTokyo(new Date("2027-01-31T15:00:00Z")), "2027-02-01");
+test("the server's time zone defines midnight independently of the base currency", (t) => {
+  t.after(() => configureLedger({}));
+  configureLedger({ baseCurrency: "USD", timeZone: "UTC" });
+  assert.equal(ledgerDay(new Date("2027-01-31T15:00:00Z")), "2027-01-31");
+  configureLedger({ baseCurrency: "USD", timeZone: "Asia/Tokyo" });
+  assert.equal(ledgerDay(new Date("2027-01-31T14:59:59Z")), "2027-01-31");
+  assert.equal(ledgerDay(new Date("2027-01-31T15:00:00Z")), "2027-02-01");
 });
 
 test("months shift across years", () => {
@@ -78,18 +85,18 @@ test("keypad digits stay a positive amount within the limit", () => {
 });
 
 test("for yuan 00 is the point, with two digits after it and a limit of its own", () => {
-  assert.equal(type(["8", "6", "00", "5", "00", "0", "9"], true), "86.50");
-  assert.equal(type(["00", "5"], true), "0.5");
-  assert.equal(type(["0", "0", "7", "00", "back"], true), "7", "a zero before it does not count");
-  assert.equal(type(["0", "0"], true), "0");
-  assert.equal(type(["5", "0", "0", "0", "0", "0", "1", "00", "1"], true), "500000.");
-  assert.equal(amountOf({ digits: "86.55", isRefund: false, isYuan: true }), 8655);
-  assert.equal(amountOf({ digits: "1.1", isRefund: true, isYuan: true }), -110);
-  assert.equal(amountOf({ digits: "0.", isRefund: false, isYuan: true }), 0);
-  assert.equal(amountOf({ digits: "300", isRefund: true, isYuan: false }), -300);
-  assert.equal(digitsOf(-8655, true), "86.55");
-  assert.equal(digitsOf(8600, true), "86");
-  assert.equal(digitsOf(-300, false), "300");
+  assert.equal(type(["8", "6", "00", "5", "00", "0", "9"], "CNY"), "86.50");
+  assert.equal(type(["00", "5"], "CNY"), "0.5");
+  assert.equal(type(["0", "0", "7", "00", "back"], "CNY"), "7", "a zero before it does not count");
+  assert.equal(type(["0", "0"], "CNY"), "0");
+  assert.equal(type(["5", "0", "0", "0", "0", "0", "1", "00", "1"], "CNY"), "500000.");
+  assert.equal(amountOf({ digits: "86.55", isRefund: false, currency: "CNY" }), 8655);
+  assert.equal(amountOf({ digits: "1.1", isRefund: true, currency: "CNY" }), -110);
+  assert.equal(amountOf({ digits: "0.", isRefund: false, currency: "CNY" }), 0);
+  assert.equal(amountOf({ digits: "300", isRefund: true, currency: "JPY" }), -300);
+  assert.equal(digitsOf(-8655, "CNY"), "86.55");
+  assert.equal(digitsOf(8600, "CNY"), "86");
+  assert.equal(digitsOf(-300, "JPY"), "300");
   assert.deepEqual(["", "1234", "1234.", "1234.50", "0.05"].map(groupDigits), ["0", "1,234", "1,234.", "1,234.50", "0.05"]);
 });
 
@@ -128,14 +135,14 @@ test("a typed amount is grouped with the cursor after the same digit", () => {
 
 test("digits typed before the currency was changed stay as far as they fit", () => {
   const cases = [
-    ["300", true, "300"],
-    ["500001", true, ""],
-    ["86.5", false, "86"],
-    ["0.5", false, ""],
-    ["0", false, ""],
-    ["", false, ""],
+    ["300", "CNY", "300"],
+    ["500001", "CNY", ""],
+    ["86.5", "JPY", "86"],
+    ["0.5", "JPY", ""],
+    ["0", "JPY", ""],
+    ["", "JPY", ""],
   ];
-  assert.deepEqual(cases.map(([digits, isYuan]) => convertDigits(digits, isYuan)), cases.map(([, , after]) => after));
+  assert.deepEqual(cases.map(([digits, currency]) => convertDigits(digits, currency)), cases.map(([, , after]) => after));
 });
 
 test("yuan are converted as the server does", () => {
@@ -149,10 +156,42 @@ test("yuan are converted as the server does", () => {
     [-1, 24_091_000, -1],
     [50_000_000, 999_999_999, 500_000_000],
   ];
-  assert.deepEqual(cases.map(([fen, rate]) => toYen(fen, rate)), cases.map(([, , amount]) => amount));
+  assert.deepEqual(cases.map(([fen, rate]) => toBase(fen, rate, "CNY")), cases.map(([, , amount]) => amount));
   assert.equal(entered({ amount: -865_005, currency: "CNY" }), "−8,650.05元");
   assert.equal(entered({ amount: 8650, currency: "CNY" }), "86.5元");
   assert.equal(entered({ amount: 8650 }), "¥8,650");
+});
+
+test("a decimal ledger uses minor units for limits, conversion, display and waiting entries", (t) => {
+  t.after(() => configureLedger({}));
+  configureLedger({ baseCurrency: "USD" });
+  assert.equal(parseBudget("1,234.50"), 123450);
+  assert.equal(parseBudget("0.00"), 0);
+  assert.equal(parseAmount("100000.01"), null);
+  assert.equal(parseAmount("€12.50"), null);
+  assert.equal(parseAmount("£12.50", undefined, "GBP"), 1250);
+  assert.equal(money(123450), "$1,234.50");
+  assert.equal(money(-25, "GBP"), "−£0.25");
+  assert.equal(money(Number.MAX_SAFE_INTEGER, "EUR"), "€90,071,992,547,409.91");
+  assert.equal(toBase(-1, 15_000, "JPY"), -2);
+  assert.equal(toBase(5, 900_000, "EUR"), 5);
+  assert.equal(toBase(1, 1, "GBP"), 1);
+  const frozen = freezeRequest({ digits: "9.90", merchant: "", categoryId: 1 }, { requestId: kRequestId });
+  configureLedger({ baseCurrency: "EUR" });
+  assert.equal(entered(JSON.parse(frozen.body)), "$9.90");
+  const saved = { ...stored, amount: 990, currency: "USD" };
+  assert.equal(classifyReply(json(201, saved), kRequestId, frozen.baseCurrency), "confirmed");
+  assert.equal(classifyReply(json(201, saved), kRequestId), "unknown");
+});
+
+test("a missing payment currency defaults to the saved base, or yen for old outboxes", (t) => {
+  t.after(() => configureLedger({}));
+  configureLedger({ baseCurrency: "USD" });
+  const body = JSON.stringify(request);
+  const entry = { body };
+  assert.equal(baseOf(entry), "JPY");
+  assert.equal(entered(requestOf(entry)), "¥1,280");
+  assert.equal(entered(requestOf({ body, baseCurrency: "EUR" })), "€12.80");
 });
 
 test("a frozen request holds the signed amount, the date and no empty merchant", () => {
@@ -162,11 +201,12 @@ test("a frozen request holds the signed amount, the date and no empty merchant",
   assert.deepEqual(JSON.parse(request.body), {
     requestId: kRequestId,
     amount: -480,
+    currency: "JPY",
     categoryId: 1,
     spentOn: "2027-01-31",
   });
   assert.equal(JSON.parse(freezeRequest({ ...draft, merchant: " 711 " }, context).body).merchant, "711");
-  const { amount, currency } = JSON.parse(freezeRequest({ ...draft, digits: "4.8", isYuan: true }, context).body);
+  const { amount, currency } = JSON.parse(freezeRequest({ ...draft, digits: "4.8", currency: "CNY" }, context).body);
   assert.deepEqual([amount, currency], [-480, "CNY"]);
 });
 
@@ -303,7 +343,7 @@ test("the balance follows the display rules of design 8.5", () => {
   assert.deepEqual([short.label, short.amount, short.isShort], ["超支", "−¥30,000", true]);
   assert.equal(describeBalance(summary({ spent: 130000 })).progress, 1);
   assert.equal(describeBalance(summary({ available: -5000, spent: -8000, remaining: 3000 })).progress, null);
-  assert.equal(yen(-1280), "−¥1,280");
+  assert.equal(money(-1280), "−¥1,280");
 });
 
 test("the median ranks failures last and is judged unrounded", () => {
@@ -344,6 +384,7 @@ test("a typed amount may be full-width or grouped, never zero, signed or fractio
 });
 
 test("a typed sum of yuan may have two decimals", () => {
+  const parseFen = (text) => parseAmount(text, undefined, "CNY");
   for (const [text, fen] of [
     ["86.5", 8650],
     [" 1,280.05元 ", 128_005],
@@ -383,6 +424,15 @@ test("a change is done when the answer or a conflict shows the wanted state", ()
   assert.equal(classifyChange(conflict(after), before, "save", wanted), "done");
   assert.equal(classifyChange(conflict(deleted), before, "remove", null), "done");
   assert.equal(classifyChange(conflict({ ...before, version: 5 }), { ...deleted }, "restore", null), "done");
+});
+
+test("a conflict must prove the edit in the receipt's ledger currency", () => {
+  const usd = { ...before, currency: "USD" };
+  const edit = { ...wanted, currency: "USD" };
+  const saved = { ...after, currency: "USD" };
+  assert.equal(classifyChange(conflict(saved), usd, "save", edit, "USD"), "done");
+  const wrong = { ...saved, originalAmount: edit.amount };
+  assert.equal(classifyChange(conflict(wrong), usd, "save", edit, "USD"), "unknown");
 });
 
 test("any other state in a conflict is someone else's change", () => {

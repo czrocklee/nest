@@ -21,6 +21,12 @@
 using nest::test::codeOf;
 using nest::test::countRows;
 
+namespace
+{
+  constexpr auto kInsertLedger = "INSERT INTO ledger (id, start_month, epoch, created_by, created_at) "
+                                 "VALUES (1, '2027-01', 'epoch', 'a', 't')";
+} // namespace
+
 TEST_CASE("Database::open - fresh file reaches the current schema with default categories")
 {
   auto const directory = nest::test::TempDirectory{};
@@ -52,9 +58,10 @@ TEST_CASE("Database::open - reopening a migrated file does not reseed")
   (*databaseRes)->exclusive([](SQLite::Database& connection) { CHECK(countRows(connection, "category") == 19); });
 }
 
-TEST_CASE("Database::open - the v1 schema must include notes, event tombstones and expense links")
+TEST_CASE("Database::open - the v1 schema must include the base currency, notes, event tombstones and expense links")
 {
-  for (auto const* statement : {"DROP TABLE month_memory",
+  for (auto const* statement : {"ALTER TABLE ledger RENAME COLUMN base_currency TO other_currency",
+                                "DROP TABLE month_memory",
                                 "ALTER TABLE life_event RENAME COLUMN deleted_at TO removed_at",
                                 "ALTER TABLE expense RENAME COLUMN event_id TO other_id"})
   {
@@ -75,6 +82,7 @@ TEST_CASE("Schema - expenses have an optional foreign key to an event")
 {
   auto database = nest::test::TestDatabase{};
   auto& connection = database.connection();
+  connection.exec(kInsertLedger);
   connection.exec("INSERT INTO expense (request_id, request_hash, amount, category_id, spent_on, "
                   "created_by, created_at, updated_by, updated_at) "
                   "VALUES ('r', 'h', 1, 1, '2027-02-01', 'a', 't', 'a', 't')");
@@ -113,6 +121,7 @@ TEST_CASE("Schema - storage rejects REAL amounts, NULL months, empty merchants, 
 {
   auto database = nest::test::TestDatabase{};
   auto& connection = database.connection();
+  connection.exec(kInsertLedger);
 
   auto const insertExpense = [&connection](std::string_view const amount, std::string_view const merchant)
   {
@@ -231,7 +240,26 @@ TEST_CASE("applyMigrationStep - step 1 refuses a version 0 file that gained obje
   CHECK(nest::schemaVersion(connection) == 0);
 }
 
-TEST_CASE("Schema - a foreign-currency expense must carry its original amount, rate and rate date")
+TEST_CASE("Schema - currency defaults to JPY and only amounts outside the ledger currency have a conversion")
+{
+  auto database = nest::test::TestDatabase{};
+  auto& connection = database.connection();
+  connection.exec(kInsertLedger);
+  CHECK(connection.execAndGet("SELECT base_currency FROM ledger").getString() == "JPY");
+  CHECK_THROWS_AS(connection.exec("UPDATE ledger SET base_currency = 'CHF'"), SQLite::Exception);
+  connection.exec("UPDATE ledger SET base_currency = 'GBP'");
+  connection.exec("INSERT INTO expense (request_id, request_hash, amount, currency, category_id, spent_on, "
+                  "created_by, created_at, updated_by, updated_at) "
+                  "VALUES ('r', 'h', 1, 'GBP', 1, '2027-02-01', 'a', 't', 'a', 't')");
+  CHECK_THROWS_AS(connection.exec("UPDATE expense SET currency = 'JPY'"), SQLite::Exception);
+  CHECK_THROWS_AS(connection.exec("UPDATE expense SET original_amount = 1, rate_micro = 1, rate_date = '2027-02-01'"),
+                  SQLite::Exception);
+  connection.exec(
+    "UPDATE expense SET currency = 'JPY', original_amount = 10000000, rate_micro = 1, rate_date = '2027-02-01'");
+  CHECK_THROWS_AS(connection.exec("UPDATE expense SET original_amount = 10000001"), SQLite::Exception);
+}
+
+TEST_CASE("Schema - an expense needs a ledger and only foreign payments carry conversion details")
 {
   auto database = nest::test::TestDatabase{};
   auto& connection = database.connection();
@@ -247,9 +275,16 @@ VALUES ('r{}', 'h', {}, 1, '2027-02-01', 'a', 't', 'a', 't'))sql",
                                 values));
   };
 
+  CHECK_THROWS_AS(insert("1280, 'JPY', NULL, NULL, NULL"), SQLite::Exception);
+  CHECK_THROWS_AS(insert("2084, 'CNY', 8650, 24091000, '2027-01-29'"), SQLite::Exception);
+
+  connection.exec(kInsertLedger);
   CHECK_NOTHROW(insert("1280, 'JPY', NULL, NULL, NULL"));
   CHECK_NOTHROW(insert("2084, 'CNY', 8650, 24091000, '2027-01-29'"));
   CHECK_NOTHROW(insert("-2084, 'CNY', -8650, 24091000, '2027-01-29'"));
+  CHECK_NOTHROW(insert("2084, 'USD', 8650, 24091000, '2027-01-29'"));
+  CHECK_NOTHROW(insert("2084, 'EUR', 8650, 24091000, '2027-01-29'"));
+  CHECK_NOTHROW(insert("2084, 'GBP', 8650, 24091000, '2027-01-29'"));
 
   for (auto const* values : {"1280, 'JPY', 5300, 24091000, '2027-01-29'",
                              "2084, 'CNY', NULL, NULL, NULL",
@@ -257,7 +292,9 @@ VALUES ('r{}', 'h', {}, 1, '2027-02-01', 'a', 't', 'a', 't'))sql",
                              "2084, 'CNY', 8650, 24091000, NULL",
                              "2084, 'CNY', -8650, 24091000, '2027-01-29'",
                              "2084, 'CNY', 8650, 0, '2027-01-29'",
-                             "2084, 'USD', 8650, 24091000, '2027-01-29'"})
+                             "2084, 'CNY', 8650, 1000000001, '2027-01-29'",
+                             "2084, 'USD', 50000001, 24091000, '2027-01-29'",
+                             "2084, 'CHF', 8650, 24091000, '2027-01-29'"})
   {
     INFO(values);
     CHECK_THROWS_AS(insert(values), SQLite::Exception);

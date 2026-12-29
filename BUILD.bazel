@@ -1,0 +1,285 @@
+load("@aobus_toolchain//rules/linux:cxx.bzl", "CXX26")
+load("@aobus_toolchain//rules/testing:defs.bzl", "python_process_test")
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+CXXOPTS = CXX26 + [
+    "-Wall",
+    "-Wextra",
+    "-Wpedantic",
+    "-Werror=return-type",
+]
+
+GLAZE_CXXOPTS = CXXOPTS + ["-Wno-missing-braces"]
+
+cc_library(
+    name = "core",
+    srcs = [
+        "lib/AdjustmentStore.cpp",
+        "lib/AuditHistory.cpp",
+        "lib/AuditLog.h",
+        "lib/BalanceProjection.cpp",
+        "lib/BillStore.cpp",
+        "lib/BudgetStore.cpp",
+        "lib/Calendar.cpp",
+        "lib/CatalogStore.cpp",
+        "lib/Currency.cpp",
+        "lib/Database.cpp",
+        "lib/Error.cpp",
+        "lib/ExpenseStore.cpp",
+        "lib/LedgerStore.cpp",
+        "lib/MemoryStore.cpp",
+        "lib/Migration.cpp",
+        "lib/Sha256.cpp",
+        "lib/Sha256.h",
+        "lib/SqliteError.cpp",
+        "lib/SqliteError.h",
+        "lib/Uuid.cpp",
+    ],
+    hdrs = [
+        "include/nest/AdjustmentStore.h",
+        "include/nest/AuditHistory.h",
+        "include/nest/BalanceProjection.h",
+        "include/nest/BillStore.h",
+        "include/nest/BudgetStore.h",
+        "include/nest/Calendar.h",
+        "include/nest/CatalogStore.h",
+        "include/nest/Currency.h",
+        "include/nest/Database.h",
+        "include/nest/Error.h",
+        "include/nest/ExpenseStore.h",
+        "include/nest/LedgerStore.h",
+        "include/nest/MemoryStore.h",
+        "include/nest/Migration.h",
+        "include/nest/Uuid.h",
+    ],
+    cxxopts = GLAZE_CXXOPTS,
+    implementation_deps = [
+        "@sdk//:crypto",
+        "@sdk//:glaze",
+        "@sdk//:sqlite",
+    ],
+    linkstatic = True,
+    strip_include_prefix = "include",
+    deps = ["@sdk//:sqlitecpp"],
+)
+
+cc_library(
+    name = "access",
+    srcs = [
+        "lib/AccessVerifier.cpp",
+        "lib/JwksClient.cpp",
+        "lib/Members.cpp",
+    ],
+    hdrs = [
+        "include/nest/AccessVerifier.h",
+        "include/nest/JwksClient.h",
+        "include/nest/Members.h",
+    ],
+    cxxopts = CXXOPTS,
+    implementation_deps = [
+        "@sdk//:httplib",
+        "@sdk//:jwt-cpp",
+        "@sdk//:nlohmann_json",
+    ],
+    linkstatic = True,
+    strip_include_prefix = "include",
+    deps = [":core"],
+)
+
+cc_library(
+    name = "rates",
+    srcs = ["lib/ExchangeRate.cpp"],
+    hdrs = ["include/nest/ExchangeRate.h"],
+    cxxopts = GLAZE_CXXOPTS,
+    implementation_deps = [
+        "@sdk//:glaze",
+        "@sdk//:httplib",
+    ],
+    linkstatic = True,
+    strip_include_prefix = "include",
+    deps = [":core"],
+)
+
+cc_library(
+    name = "admin_options",
+    srcs = ["app/admin/AdminOptions.cpp"],
+    hdrs = ["app/admin/AdminOptions.h"],
+    cxxopts = CXXOPTS,
+    linkstatic = True,
+    deps = [":core"],
+)
+
+cc_binary(
+    name = "nest-admin",
+    srcs = ["app/admin/main.cpp"],
+    cxxopts = CXXOPTS,
+    deps = [
+        ":admin_options",
+        ":core",
+    ],
+)
+
+cc_library(
+    name = "server",
+    srcs = [
+        "app/server/ExpenseRequest.cpp",
+        "app/server/HealthListener.cpp",
+        "app/server/HealthListener.h",
+        "app/server/Server.cpp",
+        "app/server/ServerOptions.cpp",
+    ],
+    hdrs = [
+        "app/server/ExpenseRequest.h",
+        "app/server/Server.h",
+        "app/server/ServerOptions.h",
+    ],
+    cxxopts = GLAZE_CXXOPTS,
+    implementation_deps = [
+        "@sdk//:crow",
+        "@sdk//:glaze",
+        "@sdk//:httplib",
+        "@sdk//:nlohmann_json",
+        "@sdk//:sqlitecpp",
+    ],
+    linkstatic = True,
+    deps = [
+        ":access",
+        ":core",
+        ":rates",
+    ],
+)
+
+cc_binary(
+    name = "nest-server",
+    srcs = ["app/server/main.cpp"],
+    cxxopts = CXXOPTS,
+    deps = [
+        ":access",
+        ":rates",
+        ":server",
+    ],
+)
+
+cc_test(
+    name = "core_tests",
+    srcs = [
+        "test/AdjustmentStoreTest.cpp",
+        "test/AuditHistoryTest.cpp",
+        "test/BalanceProjectionTest.cpp",
+        "test/BillStoreTest.cpp",
+        "test/BudgetStoreTest.cpp",
+        "test/CalendarTest.cpp",
+        "test/CatalogStoreTest.cpp",
+        "test/ExpenseStoreTest.cpp",
+        "test/LedgerFixture.h",
+        "test/LedgerStoreTest.cpp",
+        "test/MemoryStoreTest.cpp",
+        "test/MigrationTest.cpp",
+        "test/TestSupport.h",
+    ],
+    cxxopts = CXXOPTS,
+    deps = [
+        ":core",
+        "@sdk//:sqlite",
+        "@sdk//:sqlitecpp",
+        "@test_sdk//:catch2",
+    ],
+)
+
+cc_library(
+    name = "access_test_support",
+    testonly = True,
+    hdrs = ["test/AccessTestSupport.h"],
+    cxxopts = CXXOPTS,
+    deps = [
+        ":access",
+        "@sdk//:crypto",
+        "@sdk//:jwt-cpp",
+        "@sdk//:nlohmann_json",
+    ],
+)
+
+cc_test(
+    name = "app_tests",
+    size = "small",
+    srcs = [
+        "test/AccessVerifierTest.cpp",
+        "test/AdminOptionsTest.cpp",
+        "test/ExchangeRateTest.cpp",
+        "test/ExpenseRequestTest.cpp",
+        "test/MembersTest.cpp",
+        "test/ServerOptionsTest.cpp",
+        "test/TestSupport.h",
+    ],
+    cxxopts = CXXOPTS,
+    deps = [
+        ":access",
+        ":access_test_support",
+        ":admin_options",
+        ":core",
+        ":rates",
+        ":server",
+        "@sdk//:nlohmann_json",
+        "@sdk//:sqlitecpp",
+        "@test_sdk//:catch2",
+    ],
+)
+
+cc_binary(
+    name = "nest-test-server",
+    testonly = True,
+    srcs = ["test/integration/TestServer.cpp"],
+    cxxopts = CXXOPTS,
+    deps = [
+        ":access",
+        ":core",
+        ":rates",
+        ":server",
+    ],
+)
+
+cc_binary(
+    name = "nest-test-access",
+    testonly = True,
+    srcs = ["test/integration/TestAccess.cpp"],
+    cxxopts = CXXOPTS,
+    deps = [
+        ":access_test_support",
+        "@sdk//:nlohmann_json",
+    ],
+)
+
+filegroup(
+    name = "web",
+    srcs = glob(["web/**"]),
+)
+
+python_process_test(
+    name = "cli",
+    timeout = "moderate",
+    args = [
+        "$(rootpath :nest-server)",
+        "$(rootpath :nest-admin)",
+        "web",
+        "$(rootpath :nest-test-server)",
+        "$(rootpath :nest-test-access)",
+    ],
+    data = [
+        ":nest-admin",
+        ":nest-server",
+        ":nest-test-access",
+        ":nest-test-server",
+        ":web",
+    ],
+    script = "test/integration/cli_test.py",
+)
+
+sh_test(
+    name = "web_tests",
+    size = "small",
+    srcs = ["test/web.sh"],
+    data = glob(["test/web/*.mjs"]) + [":web"],
+)

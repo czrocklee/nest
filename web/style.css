@@ -248,8 +248,8 @@ button.day strong { color: var(--green); font-size: 16px; }
 .rows .item:active { background: var(--soft); }
 .rows .what { flex: 1; min-width: 0; position: relative; padding-left: 41px; }
 .rows .icon { position: absolute; left: 0; top: 50%; transform: translateY(-50%); width: 32px; height: 32px; padding: 5px; background: var(--soft); border-radius: 11px; }
-.rows .name, .rows .yen { font-weight: 650; }
-.rows .yen { max-width: 46%; }
+.rows .name, .rows .money { font-weight: 650; }
+.rows .money { max-width: 46%; }
 .rows .kind, .rows .note, .rows .who:not(.warn), .change p { color: var(--muted); font-size: 12px; }
 .rows .who { max-width: 23%; font-size: 12px; }
 .rows .deleted { color: var(--muted); text-decoration: line-through; }

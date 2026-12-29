@@ -1,11 +1,11 @@
 // What a command in the audit log did, in words (design §7.4, §10.2).
 
-import { signedYen, todayInTokyo, yen } from "./entry.js";
+import { signedMoney, ledgerDay, money } from "./entry.js";
 import { amountsOf, categoryOf, eventTitle, nameOrId } from "./page.js";
 import { longDay, longMonth, shortDay, t } from "./text.js";
 
 // No "yesterday" here: that would be read as the day of the change.
-const dateOf = (date) => (date.startsWith(todayInTokyo().slice(0, 5)) ? shortDay(date) : longDay(date));
+const dateOf = (date) => (date.startsWith(ledgerDay().slice(0, 5)) ? shortDay(date) : longDay(date));
 
 const iconOf = (categoryId) => categoryOf(categoryId)?.icon ?? "";
 
@@ -44,9 +44,9 @@ const kKinds = {
   },
   adjustment: {
     name: ({ reason }) => ["⚖️", reason, t.list.adjustment],
-    sum: ({ amount, madeOn }) => `${signedYen(amount)} ${dateOf(madeOn)}`,
+    sum: ({ amount, madeOn }) => `${signedMoney(amount)} ${dateOf(madeOn)}`,
     fields: ({ amount, reason, madeOn }) => [
-      [t.amount, signedYen(amount)],
+      [t.amount, signedMoney(amount)],
       [t.reason, reason],
       [t.date, dateOf(madeOn)],
     ],
@@ -61,14 +61,14 @@ const kKinds = {
   },
   budget: {
     name: () => ["💰", t.budget.title],
-    sum: ({ effectiveMonth, amount }) => t.budget.change(longMonth(effectiveMonth), yen(amount)),
-    fields: ({ effectiveMonth, amount }) => [[t.budget.since(longMonth(effectiveMonth)), yen(amount)]],
+    sum: ({ effectiveMonth, amount }) => t.budget.change(longMonth(effectiveMonth), money(amount)),
+    fields: ({ effectiveMonth, amount }) => [[t.budget.since(longMonth(effectiveMonth)), money(amount)]],
   },
   bill: {
     name: ({ categoryId, merchant }) => [iconOf(categoryId), merchant, t.bill.title],
-    sum: ({ amount }) => (amount === undefined ? "" : yen(amount)),
+    sum: ({ amount }) => (amount === undefined ? "" : money(amount)),
     fields: ({ amount, merchant }) => [
-      [t.amount, amount === undefined ? t.history.anyAmount : yen(amount)],
+      [t.amount, amount === undefined ? t.history.anyAmount : money(amount)],
       [t.merchant, merchant],
     ],
   },
@@ -108,7 +108,7 @@ export function describeAudit({ at, command, before, after }) {
   const [thing, verb] = command.split(".");
 
   if (command === "ledger.setup") {
-    const text = t.history.setup(longMonth(after.startMonth), yen(after.initialBudget));
+    const text = t.history.setup(longMonth(after.startMonth), money(after.initialBudget));
     return { icon: "📒", name: t.history.ledger, lines: [text] };
   }
 
@@ -130,7 +130,7 @@ export function describeAudit({ at, command, before, after }) {
   }
 
   const [icon, name, kindName] = kind.name(after ?? before);
-  const month = todayInTokyo(new Date(at)).slice(0, 7);
+  const month = ledgerDay(new Date(at)).slice(0, 7);
   const lines = [
     ...describeChange(verb, kind, before, after),
     ...(command === "bill.put" ? describeSkip(before, after, month) : []),

@@ -99,7 +99,7 @@ namespace nest
 
       if (stateRes->status == LedgerStatus::NotStarted)
       {
-        return BalanceProjection{.startMonth = *stateRes->optStartMonth};
+        return BalanceProjection{.epoch = *stateRes->optEpoch, .startMonth = *stateRes->optStartMonth};
       }
 
       auto const startMonthRes = requireLedgerMonth(*stateRes, month, currentMonth);
@@ -138,7 +138,7 @@ namespace nest
         return outOfRange();
       }
 
-      return BalanceProjection{.startMonth = *startMonthRes, .optBalance = balance};
+      return BalanceProjection{.epoch = *stateRes->optEpoch, .startMonth = *startMonthRes, .optBalance = balance};
     }
     catch (SQLite::Exception const& exception)
     {
@@ -160,7 +160,7 @@ namespace nest
 
       if (stateRes->status == LedgerStatus::NotStarted)
       {
-        return SpendingTrend{.startMonth = *stateRes->optStartMonth};
+        return SpendingTrend{.epoch = *stateRes->optEpoch, .startMonth = *stateRes->optStartMonth};
       }
 
       auto const startMonthRes = requireStarted(*stateRes);
@@ -171,7 +171,7 @@ namespace nest
       }
 
       auto const changes = readBudgetChanges(connection);
-      auto trend = SpendingTrend{.startMonth = *startMonthRes};
+      auto trend = SpendingTrend{.epoch = *stateRes->optEpoch, .startMonth = *startMonthRes};
       auto query = SQLite::Statement{connection,
                                      "SELECT coalesce(sum(amount), 0) FROM expense WHERE deleted_at IS NULL "
                                      "AND spent_on BETWEEN ?1 || '-01' AND ?1 || '-31'"};

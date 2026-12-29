@@ -16,8 +16,8 @@ test("a search finds entries of every month by merchant, note or category", asyn
   app.moveStartTo(lastYear);
   app.record(100, { merchant: "Summit" });
   app.record(200, { merchant: null, category: "旅行", day: `${lastYear}-05` });
-  app.sql("UPDATE expense SET note = '东京 summit' WHERE amount = 200");
-  app.record(300, { merchant: "JR", category: "旅行" });
+  app.sql("UPDATE expense SET note = '登山 summit' WHERE amount = 200");
+  app.record(300, { merchant: "Rail", category: "旅行" });
   app.record(400, { merchant: "Summit" });
   app.sql("UPDATE expense SET deleted_at = 'x' WHERE amount = 400");
   await page.comeBack();
@@ -25,6 +25,7 @@ test("a search finds entries of every month by merchant, note or category", asyn
 
   await page.openSearch();
   assert.equal(await page.run(() => document.activeElement.id), "search-text");
+  await page.shows("search-status", "账目备注、每月记忆和生活事件");
   assert.equal(await page.isLooking(), false);
   assert.equal(await page.isVisible("entries"), false);
   await page.searchFor(" sUmmit ");
@@ -33,9 +34,9 @@ test("a search finds entries of every month by merchant, note or category", asyn
   assert.match(today, /^今天 /);
   assert.equal(first, "🍜 Summit 外食|B|¥100");
   assert.match(day, RegExp(`^${lastYear.slice(0, 4)}年${Number(lastYear.slice(5))}月5日 周.$`));
-  assert.equal(second, "🧳 旅行 东京 summit|B|¥200");
+  assert.equal(second, "🧳 旅行 登山 summit|B|¥200");
 
-  await page.searchFor("旅行　summit"); // the space of a Japanese keyboard
+  await page.searchFor("旅行　summit"); // full-width space
   await page.shows("search-status", "找到 1 笔，共 ¥200");
   await page.searchFor("100%&q=");
   await page.shows("search-status", "没有找到");
@@ -44,7 +45,8 @@ test("a search finds entries of every month by merchant, note or category", asyn
   // Nothing is asked for nothing.
   const count = gateway.sent(query).length;
   await page.searchFor("  ");
-  await page.until(() => document.getElementById("search-status").textContent === "");
+  await page.shows("search-status", "账目备注、每月记忆和生活事件");
+  assert.deepEqual(await page.found(), []);
   assert.equal(gateway.sent(query).length, count);
 
   await page.tap("#close-search");
@@ -72,12 +74,12 @@ test("Escape and browser Back close just the active panel and leave the draft al
 test("only the answer to what is typed last is shown", async (t) => {
   const { app, page, gateway } = await start(t);
   app.record(100, { merchant: "Summit" });
-  app.record(300, { merchant: "Seiyu" });
+  app.record(300, { merchant: "Sunbeam" });
   await page.openSearch();
   const slow = gateway.hold(query);
   await page.searchFor("s");
   await slow.arrived;
-  await page.searchFor("seiyu");
+  await page.searchFor("sunbeam");
   await page.shows("search-status", "找到 1 笔，共 ¥300");
   await slow.release();
   await gateway.idle();
@@ -92,7 +94,7 @@ test("an entry found can be changed, and the search follows", async (t) => {
   await page.openSearch();
   await page.searchFor("summit");
   await page.shows("search-status", "找到 2 笔，共 ¥400");
-  await page.tap("#found .item .yen", "¥100");
+  await page.tap("#found .item .money", "¥100");
   await page.until(() => document.getElementById("editor").open);
   await page.fill({ amount: "150" });
   await page.tap("#editor-save");
@@ -108,7 +110,7 @@ test("an entry found can be changed, and the search follows", async (t) => {
   await page.noToast();
   await page.searchFor("summit");
   await page.shows("search-status", "找到 2 笔，共 ¥450");
-  await page.tap("#found .item .yen", "¥150");
+  await page.tap("#found .item .money", "¥150");
   await page.until(() => document.getElementById("editor").open);
   await page.tap("#editor-remove");
   await page.closed();
@@ -117,7 +119,7 @@ test("an entry found can be changed, and the search follows", async (t) => {
   await page.shows("search-status", "找到 2 笔，共 ¥450");
 
   // A refund is an entry to record, so the form comes.
-  await page.tap("#found .item .yen", "¥300");
+  await page.tap("#found .item .money", "¥300");
   await page.until(() => document.getElementById("editor").open);
   await page.tapEditor("记一笔退款");
   await page.closed();
@@ -130,7 +132,7 @@ test("keeping both entries clears both check labels even when the search results
   const { app, page, gateway } = await start(t);
   app.record(480);
   await page.record("480", "外食");
-  await page.shows("checks", "1 笔待核对");
+  await page.shows("checks", "1 组待核对");
   await page.openSearch();
   await page.searchFor("外食");
   await page.shows("search-status", "找到 2 笔，共 ¥960");
@@ -168,6 +170,22 @@ test("only the latest of many entries found are listed, and all counted", async 
   await page.searchFor("summit");
   await page.shows("search-status", "找到 103 笔，共 ¥1,030。下面是最近的 100 笔");
   assert.equal(await page.run(() => document.querySelectorAll("#found .item").length), 100);
+});
+
+test("a search that discovers a new ledger waits for its currency before showing any amounts", async (t) => {
+  const { app, page, gateway } = await start(t);
+  await page.openSearch();
+  app.replaceLedger("USD");
+  app.record(1234, { merchant: "Shop" });
+  const ledger = gateway.hold(get("/api/ledger"));
+  await page.searchFor("Shop");
+  await ledger.arrived;
+  assert.deepEqual(await page.found(), []);
+  await ledger.release();
+  await page.shows("search-status", "找到 1 笔，共 $12.34");
+  assert.equal((await page.found())[1], "🍜 Shop 外食|B|$12.34");
+  await page.tap("#found .item");
+  await page.shows("editor-summary", "$12.34");
 });
 
 test("a replacement ledger clears the previous results before its search returns", async (t) => {

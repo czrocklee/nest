@@ -14,14 +14,14 @@ const preview = {
 };
 
 test("a preview names the months it is about", () => {
-  assert.equal(describePreview(preview), "只有2027年2月，每月预算+¥20,000；截至2027年2月的结余+¥20,000");
+  assert.equal(describePreview(preview), "只有2027年2月，每月预算变化：+¥20,000；截至2027年2月的余额变化：+¥20,000");
   assert.equal(
     describePreview({ ...preview, affectedUntil: "2028-01", deltaBase: -5, deltaRemainingAsOf: -10 }),
-    "2027年2月到2027年12月，每月预算−¥5；截至2027年2月的结余−¥10",
+    "2027年2月到2027年12月，每月预算变化：−¥5；截至2027年2月的余额变化：−¥10",
   );
   assert.equal(
     describePreview({ ...preview, affectedFrom: "2027-06", affectedUntil: null, deltaRemainingAsOf: 0 }),
-    "2027年6月起，每月预算+¥20,000；截至2027年2月的结余不变",
+    "2027年6月起，每月预算变化：+¥20,000；截至2027年2月的余额变化：不变",
   );
 });
 

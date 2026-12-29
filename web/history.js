@@ -2,8 +2,8 @@
 
 import { describeAudit } from "./audit.js";
 import { $, element, makeWhat, redraw } from "./dom.js";
-import { todayInTokyo } from "./entry.js";
-import { eventTitle, nameOfAnyDay, page, read, SignedOut } from "./page.js";
+import { ledgerDay } from "./entry.js";
+import { eventTitle, nameOfAnyDay, page, read, refreshIfReplaced, SignedOut } from "./page.js";
 import { showSignedOut } from "./sending.js";
 import { t, timeOf, weekdayOf } from "./text.js";
 import { back, showView } from "./views.js";
@@ -28,7 +28,7 @@ function makeRow(entry) {
 function makeRows(entries) {
   let day = null;
   return entries.flatMap((entry) => {
-    const date = todayInTokyo(new Date(entry.at));
+    const date = ledgerDay(new Date(entry.at));
     const isNewDay = date !== day;
     day = date;
     return [...(isNewDay ? [element("li", "day", `${nameOfAnyDay(date)} ${weekdayOf(date)}`)] : []), makeRow(entry)];
@@ -41,7 +41,7 @@ function show(status) {
   $("history-older").hidden = failed === null && !known?.hasOlder;
   $("history-older").textContent = failed === null ? t.history.older : t.readAgain;
   const titles = entries.map(({ before, after }) => [eventTitle(before?.eventId), eventTitle(after?.eventId)]);
-  redraw("changes", [entries, page.categories, titles, todayInTokyo()], () => makeRows(entries));
+  redraw("changes", [entries, page.categories, titles, ledgerDay(), page.ledger?.timeZone], () => makeRows(entries));
 }
 
 export function resetHistory() {
@@ -52,7 +52,7 @@ export function resetHistory() {
 }
 
 // The latest page, or with isOlder the one after what is on show.
-export async function readHistory({ isOlder = false } = {}) {
+export async function readHistory({ isOlder = false, isAgain = false } = {}) {
   if (page.ledger?.status !== "active") {
     return; // being read again, and this after it
   }
@@ -69,7 +69,7 @@ export async function readHistory({ isOlder = false } = {}) {
     const query = new URLSearchParams();
     if (before !== undefined) query.set("before", before);
     query.set("includeRecording", includesRecording);
-    const { entries, hasOlder } = await read(`/api/audit?${query}`);
+    const { entries, hasOlder } = await read(`/api/audit?${query}`, page.ledger.epoch);
 
     if (ticket !== latest) {
       return;
@@ -92,6 +92,7 @@ export async function readHistory({ isOlder = false } = {}) {
       return;
     }
 
+    if (refreshIfReplaced(error, isAgain)) return;
     failed = { isOlder };
     show(t.history.failed);
 

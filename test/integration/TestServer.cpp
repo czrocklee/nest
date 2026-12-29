@@ -9,8 +9,8 @@
 // With NEST_TEST_HOLD=FILE in the environment, the first creation creates
 // FILE and waits, before it reaches the database, until FILE is removed.
 //
-// The exchange rate of every day is the number in the file NEST_TEST_RATE names,
-// or cannot be fetched while there is no such file.
+// Every pair and day uses the number in the file NEST_TEST_RATE names,
+// or fails to fetch a rate while there is no such file.
 
 #include "../../app/server/Server.h"
 #include "../../app/server/ServerOptions.h"
@@ -52,12 +52,13 @@ namespace
     }
   }
 
-  nest::Result<nest::ExchangeRate> readRate(std::chrono::year_month_day const day)
+  nest::Result<nest::ExchangeRate> readRate(nest::CurrencyPair const pair, std::chrono::year_month_day const day)
   {
     auto const* const path = std::getenv("NEST_TEST_RATE");
     if (path != nullptr)
     {
-      std::ofstream{std::string{path} + ".calls", std::ios::app} << nest::formatDate(day) << '\n';
+      std::ofstream{std::string{path} + ".calls", std::ios::app}
+        << nest::currencyName(pair.from) << ' ' << nest::currencyName(pair.to) << ' ' << nest::formatDate(day) << '\n';
     }
     auto stream = std::ifstream{path == nullptr ? "" : path};
     auto rate = std::string{};
@@ -67,8 +68,12 @@ namespace
       return nest::makeError(nest::Error::Code::Unavailable, "there is no test rate");
     }
 
-    return nest::parseRate(
-      std::format(R"({{"amount":1.0,"base":"CNY","date":"{}","rates":{{"JPY":{}}}}})", nest::formatDate(day), rate));
+    return nest::parseRate(pair,
+                           std::format(R"({{"amount":1.0,"base":"{}","date":"{}","rates":{{"{}":{}}}}})",
+                                       nest::currencyName(pair.from),
+                                       nest::formatDate(day),
+                                       nest::currencyName(pair.to),
+                                       rate));
   }
 } // namespace
 

@@ -1,33 +1,70 @@
-# Nest
+<p align="center">
+  <a href="asset/brand/README.md"><picture>
+    <source media="(max-width: 700px)" srcset="asset/brand/NestForest.svg">
+    <img src="asset/brand/NestForestWide.svg" width="100%" alt="Nest. We build. We share. We remember.">
+  </picture></a>
+</p>
 
-A household budget ledger for two: one monthly budget, quick expense entry from a phone, carry-over between months, and an audit trail of who recorded or changed what.
+<p align="center">
+  <strong>A self-hosted household ledger for two.</strong><br>
+  Record a purchase on your phone. See what’s left this month. Look back years later.
+</p>
 
-> **Use synthetic data only.** [Phone trials and encrypted backups](doc/design.md#14-implementation-plan) are still pending. [Updating a test instance](#updating-a-test-instance) may require a fresh database.
+<p align="center">
+  <a href="doc/screenshots/record.png"><img src="doc/screenshots/record.png" width="32%" alt="Record: a $12.80 purchase at the bakery, ready to save"></a>
+  <a href="doc/screenshots/month.png"><img src="doc/screenshots/month.png" width="32%" alt="Month: $677.00 left in December, with a note about the first snow"></a>
+  <a href="doc/screenshots/log.png"><img src="doc/screenshots/log.png" width="32%" alt="Log: a note from December 26, 2025 above the entries for December 26, 2026"></a>
+</p>
 
-The page runs in Chinese or English, with no JavaScript build step. Tap or swipe between views without losing a draft:
+You open the log to check yesterday’s groceries. **On this day** brings back a Ferris wheel ride from exactly a year ago. Next to the $21 fare, you’d written down what your child said at the top:
 
-- **Record** expenses and refunds in yen or yuan. An open page keeps unsent entries on the device and retries when the network returns. The server converts yuan at the ECB reference rate for the spending date.
-- **Month** shows the balance, spending by category and merchant, and the twelve-month trend. Preview a budget change or make a one-off adjustment.
-- **Log** groups entries by day. Review monthly reminders and possible duplicates, edit or restore entries, and search across months. The menu opens category settings and the change history.
+> “Look, the sea has lights too!”
 
-The C++26 server uses Crow and one SQLite connection with serialized transactions. The [API](doc/design.md#9-rest-api) uses `requestId` to make retries safe and lets a member abandon a pending request. The app and the separate `/healthz` listener bind only to `127.0.0.1`. Startup fails if either port, the schema or the web root is unusable.
+The screenshots show a fictional household with a USD ledger and custom category names. Tap any screen to see it at full size.
+
+> **Use synthetic data only.** [Real-phone trials and encrypted backups](doc/design.md#14-implementation-plan) are still pending. [Updating a test instance](#updating-a-test-instance) may require a fresh database.
+
+## One budget, two phones
+
+You share one monthly budget. Categories tell you where the money went, not how much you’re allowed to spend. Whatever’s left carries over. Spend $30 over budget and you start next month with $30 less.
+
+- **Record.** Enter an amount, pick a category and confirm. The merchant is optional.
+- **Month.** Check the balance, compare twelve months of spending, or open a category to see its merchants. Preview a budget change or make a one-off adjustment.
+- **Log.** Browse by day, search across months, check possible duplicates, edit entries and restore deleted ones. Open the change history to see who changed what and when.
+
+For a recurring bill, open a purchase in **Log** and tap **Monthly reminder**. The purchase needs a merchant and must be in the ledger currency. Leave the amount blank if it varies. Reminders never record payments automatically.
+
+Nest follows your device’s language preferences, defaulting to Chinese if neither English nor Chinese is listed. The default categories have Chinese names; you can rename them for both of you. Swiping between views keeps your draft. Changing the language in the **⋯** menu at the top right reloads the page. Nest asks before discarding drafts and blocks the switch if this page holds the only copy of an unsynced entry.
+
+You need a connection to open Nest. If you lose the signal, Nest queues entries on this device and retries while the app is open and online. Retrying the same request won’t record it twice. **If Nest warns that entries are stored only on this page, don’t close or reload it until they sync.** If needed, sign back in as the original member in another tab.
+
+## Choose your currency
+
+Choose **USD, EUR, GBP, JPY or CNY** when you [set up the ledger](doc/screenshots/setup.png). That choice is permanent: both phones use it for budgets, bills, balances and reports.
+
+Paying in another currency? Choose its code beside the amount. When a rate is available, the [Record button shows the original amount and an estimate](doc/screenshots/foreign.png). Tap **⇌** to switch back. New entries return to the ledger currency the next day. An unfinished entry keeps its currency.
+
+Nest keeps the original amount and fixes the conversion when it saves the entry. It uses an [ECB reference rate](doc/design.md#76-foreign-currency-entries) from the spending date or up to seven days earlier. If no usable rate is available, the entry waits even if you’re online. Keep Nest open so it can retry. In the screenshot, €12.80 counts as $14.08 against the budget at an example rate of $1.10 per euro.
 
 ## Family memories
 
-In **Month**, leave a shared note or open **Month in review**. Both members can edit the note. Search finds it later, and a dot marks the month in the trend. **More → Year in review** puts the notes, events and monthly totals on one timeline. There you can also turn off **On this day**, which brings back an earlier entry with a note or an event in the log.
+*First snow. We kept a snowball in the cabin freezer.*
 
-For a trip or a move, use **More → Life events → New event**. Link existing entries by month, or choose an event when editing an entry. During the event, tap **Record into this event on this device** to link new purchases. Tap the event banner while entering a purchase to skip just that one, or on an empty form to stop linking. The event groups spending across months without changing categories or balances.
+In **Month**, either of you can write or edit a shared note. A dot marks the month on the chart. Search for a word like *snowball* to find it again, or open **Month in review**.
 
-Notes and events are shared ledger data, including in the change history. Save them online. A purchase queued offline keeps the event chosen when it was recorded.
+**⋯ → Year in review** puts notes, events and spending on one timeline. You can turn off **On this day** for this device at the bottom of that view.
 
-## Updating a test instance
+For a trip or a move, open **⋯ → Life events → New event**. Link unassigned entries by month within the event dates. For an advance booking or a later refund, edit the individual entry instead. Each entry can belong to one event without changing its category or the balance.
 
-1. **Close every tab and installed app window on both members' devices before updating.** An old page goes on with the old code, which may not understand what a new one keeps on the device.
-2. **Recreate older test databases.** Pre-release builds edit schema v1 in place. A file without `month_memory`, `life_event` or `expense.event_id` fails to open even with `user_version=1`. Files with missing or outdated indexes still open, but opening a database does not add or rebuild its indexes. A ledger keeps the default categories it was set up with.
-3. To rebuild, stop the instance and move the database and any `-wal` and `-shm` files aside together. Run the new `nest-admin` as the instance user with the [setup options below](#run-locally). Choose a start month at least one month back. On NixOS the default test user is `nest-test` and the path is `/var/lib/nest/test/nest.sqlite`.
-4. Start the instance and reopen the app. Check the start month and balance. A fresh setup changes the ledger epoch: **review old requests instead of retrying them against the new ledger**. Only an update that keeps the ledger and epoch can resume outstanding requests.
+Tap **Record into this event on this device** to link new purchases automatically. Both today and the spending date must fall within the event. Monthly reminders don’t use this setting. Tap the banner while entering a purchase to skip just that one, or on an empty form to stop linking. A purchase queued offline keeps the event you chose.
 
-## Build
+You need to be online to save notes and events. Both members can read them, including earlier versions in the change history.
+
+## Build and test
+
+The C++26 server uses Crow and serializes transactions on a single SQLite connection. Each ledger change and its audit record commit together. The web app needs no JavaScript build step.
+
+On x86-64 or Arm64 Linux with Nix flakes enabled, run `nix build .#nest` to build the package and run CTest. To work from a local build instead:
 
 ```bash
 nix develop
@@ -36,47 +73,117 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-or `nix build .#nest`.
+To try the parallel Bazel build, use its own development shell instead. It supplies Bazel 9.2 and the same GCC and C++ dependencies as the CMake build. The first build needs network access for Bazel modules. The default Nix package and NixOS module still use CMake.
 
-Neither command runs the page in Firefox. After the local CMake build, run `node --test test/browser/*.test.mjs` with Firefox on `PATH` (or set `FIREFOX` to its executable). The tests use disposable ledgers and the test programs in `build/`. To check the packaged page with those programs, set `NEST_WEB` to the absolute path of `result/share/nest/web`.
+```bash
+nix develop .#bazel
+bazel build //:nest-server //:nest-admin
+bazel test //...
+```
+
+The Bazel programs are in `bazel-bin/`. The four test targets cover the C++ cases (`//:core_tests`, `//:app_tests`), CLI integration (`//:cli`) and Node suites (`//:web_tests`).
+
+Firefox tests run separately, using disposable ledgers and no Cloudflare account. Put Firefox on `PATH` or set `FIREFOX` to its executable. Run the command for your local build:
+
+```bash
+# After CMake
+node --test test/browser/*.test.mjs
+
+# After bazel test //...
+NEST_BUILD="$PWD/bazel-bin" node --test test/browser/*.test.mjs
+```
+
+To test the packaged page with either set of programs, set `NEST_WEB` to the absolute path of `result/share/nest/web`.
+
+The [design](doc/design.md) explains [balance calculations](doc/design.md#8-budget-and-carry-over-semantics), the [REST API](doc/design.md#9-rest-api) and how `requestId` lets you [retry or abandon a pending request](doc/design.md#101-entry-and-the-entries-that-wait).
+
+### Offline Bazel package
+
+On **x86-64 Linux**, prepare the build inputs while online, then build in the Nix sandbox:
+
+```bash
+nix develop .#nest-bazel -c true
+nix build --offline .#nest-bazel
+```
+
+The first command prepares the fixed-output Bazel dependencies as well as the compiler, SDKs and test tools. The second runs the four Bazel test targets and repeats the CLI checks against the installed programs and page. Add `--rebuild` to the second command to rerun them if the package is already in the store. On Arm64, use `.#nest` until the Bazel package has been verified on a native builder.
+
+See the [Nix build notes](doc/design.md#13-nix--deployment) to supply local archives or refresh a platform’s vendor hash.
 
 ## Run locally
 
-Only the static page and `/healthz` work without Cloudflare Access. For API access, replace the example team domain, application audience, origin and member email with your test configuration. There is no unauthenticated mode.
+**Cloudflare Access is required for the API.** Without it you can load the static page and check `/healthz`, but you can’t use the ledger. There’s no unauthenticated mode. In the [Tunnel deployment](doc/design.md#5-architecture-and-deployment-topology), the database lives on your server and HTTPS terminates at Cloudflare, so Cloudflare can see the traffic.
 
-`nest-admin setup` creates the ledger, initial budget and audit record in one transaction. Skip it to set up the ledger on the first authenticated visit instead.
+The commands below use the CMake build. For Bazel, replace `./build/` with `./bazel-bin/`. For either Nix package, use `./result/bin/` and `--web-root ./result/share/nest/web`.
+
+Replace the example team domain, application audience, public origin and member emails with your test configuration. Set `--time-zone` on both `nest-admin` and `nest-server` to your household’s IANA time zone (default `Asia/Tokyo`). It determines when days and months change on both phones, regardless of currency or device settings.
+
+`nest-admin setup` creates the ledger, initial budget and audit record in one transaction. **The CLI and API take integer minor units**: `--currency USD --budget 150000` means $1,500.00. Use whole units for JPY and hundredths for the other four currencies. The CLI defaults to JPY if you omit `--currency`. The confirmation shows the ledger status, start month, monthly budget in major units (`USD 1500.00` here) and epoch. Check the currency and amount before recording entries. Skip the `nest-admin` command to choose the currency and budget in the app on the first authenticated visit instead.
 
 ```bash
 state=$(mktemp -d)
-./build/nest-admin --db "$state/nest.sqlite" setup --start-month 2025-01 --budget 100000 --actor you@example.com
-echo '{"you@example.com": "You"}' > "$state/members.json"
-./build/nest-server --db "$state/nest.sqlite" --web-root web --port 8470 --health-port 9470 \
-  --access-team-domain household.cloudflareaccess.com --access-audience 'TEST_AUD' --members "$state/members.json" \
+echo '{"a@example.com": "A", "b@example.com": "B"}' > "$state/members.json"
+./build/nest-admin --db "$state/nest.sqlite" --time-zone Etc/UTC setup \
+  --start-month 2025-01 --currency USD --budget 150000 --actor a@example.com
+./build/nest-server --db "$state/nest.sqlite" --web-root web --time-zone Etc/UTC \
+  --port 8470 --health-port 9470 --members "$state/members.json" \
+  --access-team-domain household.cloudflareaccess.com --access-audience 'TEST_AUD' \
   --public-origin https://nest.example.com
 ```
 
-The server [verifies](doc/design.md#6-security) `Cf-Access-Jwt-Assertion` (RS256, this instance's audience, 60 s clock skew). A missing or invalid assertion returns 401, a verified non-member gets 403, and unavailable signing keys return 503. Keys are fetched on first use and cached.
+Both listeners bind only to `127.0.0.1`. Check `http://127.0.0.1:9470/healthz` for HTTP 200. Route the tunnel to `http://127.0.0.1:8470`, never to the health port. Startup fails if either port, the schema or the web root is unusable.
+
+The server [verifies](doc/design.md#6-security) `Cf-Access-Jwt-Assertion` (RS256, this instance’s audience, 60 seconds of clock skew). A missing or invalid assertion returns 401, a verified non-member gets 403, and unavailable signing keys return 503.
+
+Allow outbound HTTPS to your Access team domain for signing keys (cached after first use) and to `api.frankfurter.dev` for foreign exchange rates. Rate requests include the currency pair and spending date, not the amount, merchant or member.
+
+If a phone shows no home screen icon, [allow unauthenticated icon requests](doc/design.md#13-nix--deployment) in Access **only** for `/icon-180.png`, `/icon-192.png` and `/icon-512.png`.
 
 ## NixOS
 
-The module gives each instance its own system user, state directory and hardened systemd service.
+Add `inputs.nest.url = "github:czrocklee/nest";` to your flake. With `nest` in scope, import the [module](nix/module.nix) and set the Access values for your test application. All local users can read member emails and display names in the Nix store.
 
 ```nix
 {
   imports = [nest.nixosModules.default];
   services.nest = {
     enable = true;
+    timeZone = "Etc/UTC";
     access.teamDomain = "<team>.cloudflareaccess.com";
     users = { "a@example.com" = "A"; "b@example.com" = "B"; };
-    instances.test = { port = 8471; healthPort = 9471; publicOrigin = "https://nest-test.example.com"; access.audience = "<test application AUD>"; };
+    instances.test = {
+      port = 8471;
+      healthPort = 9471;
+      publicOrigin = "https://nest-test.example.com";
+      access.audience = "<test application AUD>";
+    };
   };
 }
 ```
 
+Each instance gets its own system user, state directory and hardened systemd service. Give each one distinct ports and its own Access application. [Configure the tunnel and DNS separately](doc/design.md#13-nix--deployment).
+
+## Updating a test instance
+
+1. **On both members’ devices**, save or copy drafts, wait for pending entries to sync and check any changes awaiting confirmation. Then close every Nest tab and installed app window so old and new pages don’t share device storage.
+2. Stop the instance and install the new server, web app and `nest-admin`. Choose one path below.
+
+**Keep a compatible ledger.** Start the instance with the existing database. Don’t run setup. The ledger keeps its categories and epoch, so pending requests can resume. Reopening the database won’t create or update indexes or triggers.
+
+**Replace an outdated test ledger.** Pre-release builds change schema v1 in place. Even with `user_version=1`, a database missing `ledger.base_currency`, `month_memory`, `life_event` or `expense.event_id` won’t open. If you see `database does not match schema 1`, first check that you’re using the right database and that it contains only test data.
+
+With the instance stopped, move the database and any `-wal` and `-shm` files aside together. Run the new `nest-admin` as the instance user with the [setup options above](#run-locally) and a start month at least one month back. On NixOS the default test user is `nest-test` and the database is `/var/lib/nest/test/nest.sqlite`. Start the instance. A fresh ledger has a new epoch: **review any old requests instead of retrying them against it**.
+
+In either case, reopen Nest and check the start month, currency and balance.
+
 ## License
 
-The [MIT License](LICENSE) covers Nest's code and documentation, with one exception: the [brand artwork and design notes](asset/brand/README.md) and the app icons (`web/icon.svg` and `web/icon-*.png`) belong to YANG LI and are not licensed under MIT.
+The [MIT License](LICENSE) covers Nest’s code and documentation, with one exception: the [brand artwork, taglines and design notes](asset/brand/README.md) and the app icons (`web/icon.svg` and `web/icon-*.png`) belong to YANG LI and are not licensed under MIT.
 
-The [brand asset license](asset/brand/LICENSE.txt) lets you serve the unmodified assets with Nest and redistribute them with Nest or a derivative. Include that notice with any distribution containing them. Modifying the assets or reusing them separately requires written permission.
+The [brand asset license](asset/brand/LICENSE.txt) lets you serve the unmodified assets with Nest and redistribute them with Nest or a derivative. Include that notice with any distribution containing them. You need written permission to modify the assets, reuse them separately or use them as another product’s name, logo or trade dress. Don’t imply endorsement or affiliation.
 
 The Nix package lists both licenses because it ships the icons. The flake allows `nest` in its own package set. If you use the overlay with a separate Nixpkgs instance, add `"nest"` to its `config.allowUnfreePackages`.
+
+<p align="center">
+  <a href="asset/brand/README.md"><img src="asset/brand/NestScroll.svg" width="380" alt="Nest · 同棲一枝，共記四時。"></a>
+</p>

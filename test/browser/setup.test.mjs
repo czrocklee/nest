@@ -29,6 +29,7 @@ async function startAtSetup(t) {
   const started = await start(t, { isOpen: false, hasLedger: false });
   await started.page.load();
   await isAsking(started.page);
+  await started.page.chooseBase("JPY");
   return started;
 }
 
@@ -45,6 +46,11 @@ test("a new ledger is set up on the page and recorded in at once", async (t) => 
   assert.deepEqual([months[0], months.at(-1), months.length], [shiftMonth(app.thisMonth, 3), shiftMonth(app.thisMonth, -12), 16]);
 
   const isReady = () => page.run(() => !document.getElementById("setup-submit").disabled);
+  assert.equal(await page.value("setup-currency"), "");
+  await page.setFirstBudget("1000");
+  assert.equal(await isReady(), false, "a budget alone cannot choose the ledger currency");
+  await page.setFirstBudget("");
+  await page.chooseBase("JPY");
   assert.equal(await page.text("setup-submit"), "输入每月预算");
   for (const amount of ["", "30万", "100000001"]) {
     await page.setFirstBudget(amount);
@@ -69,6 +75,45 @@ test("a new ledger is set up on the page and recorded in at once", async (t) => 
   await page.shows("remaining", "剩余 ¥598,720");
 });
 
+test("the server's time zone sets the setup month and the day of the first entry", async (t) => {
+  const { app, page } = await start(t, { isOpen: false, hasLedger: false, timeZone: "Pacific/Kiritimati" });
+  await page.loadAt("2024-02-29T11:00:00Z"); // March 1 at UTC+14, still February in UTC and Tokyo
+  await isAsking(page);
+  assert.equal(await page.value("setup-month"), "2024-03");
+  await page.chooseBase("CNY");
+  await page.setFirstBudget("3000");
+  await page.tap("#setup-submit");
+  await page.unlocked();
+  await page.record("12.34", "外食");
+  await page.says("已记：今天 外食 12.34元");
+  assert.deepEqual(app.entries().map(({ spent_on, amount, currency }) => [spent_on, amount, currency]),
+    [["2024-03-01", 1234, "CNY"]]);
+});
+
+test("the chosen ledger currency survives a reload, an edit and a refund down to the last cent", async (t) => {
+  const { app, page } = await startAtSetup(t);
+  await page.chooseBase("USD");
+  await page.setFirstBudget("1,500.05");
+  await page.shows("setup-submit", "$1,500.05");
+  await page.tap("#setup-submit");
+  await page.unlocked();
+  await page.record("12.34", "外食");
+  await page.shows("remaining", "$1,487.71");
+  await page.open();
+  assert.equal(await page.value("currency-code"), "USD");
+  await page.openEntry("$12.34");
+  assert.equal(await page.value("editor-amount"), "12.34");
+  await page.fill({ amount: "12.35" });
+  await page.tapEditor("保存");
+  await page.closed();
+  await page.shows("remaining", "$1,487.70");
+  await page.refund("$12.35");
+  await page.submit();
+  await page.shows("remaining", "$1,500.05");
+  assert.deepEqual(app.entries().map(({ currency, amount, original_amount }) => [currency, amount, original_amount]),
+    [["USD", -1235, null], ["USD", 1235, null]]);
+});
+
 test("a waiting correction cannot replace setup or the view before the ledger starts", async (t) => {
   const { app, page, gateway } = await startWithUnsent(t, "90");
   await page.openWaiting("¥90");
@@ -81,6 +126,7 @@ test("a waiting correction cannot replace setup or the view before the ledger st
   await page.comeBack();
   await isAsking(page);
   assert.ok(await page.run(() => !isShown(document.getElementById("waiting"))));
+  await page.chooseBase("JPY");
   await page.setFirstBudget("0");
   await page.chooseStart(shiftMonth(app.thisMonth, 1));
   await page.tap("#setup-submit");
@@ -106,7 +152,7 @@ test("a ledger of a later month offers only its budget until then", async (t) =>
   await page.tap("#setup-submit");
   await isSetUp(page);
   assert.deepEqual(await shown(page), ["overview"]);
-  assert.equal(await page.text("remaining"), `账本从 ${nameOf(nextMonth)} 开始`);
+  assert.equal(await page.text("remaining"), `账本从 ${nameOf(nextMonth)}开始`);
 
   await page.tap("#show-budget");
   await page.setBudget(nextMonth, "280000");
@@ -157,19 +203,22 @@ test("a setup by the other member replaces the question", async (t) => {
   const other = await page.secondTab();
   await other.load();
   await isAsking(other);
-  await other.setFirstBudget("200000");
+  await other.chooseBase("EUR");
+  await other.setFirstBudget("2000");
   await other.tap("#setup-submit");
   await isSetUp(other);
   await page.activate();
   await page.comeBack();
   await isSetUp(page);
-  await page.shows("remaining", "剩余 ¥200,000");
+  await page.shows("remaining", "剩余 €2,000.00");
+  assert.equal(await page.value("currency-code"), "EUR");
 
   app.sql("DELETE FROM budget_change");
   app.sql("DELETE FROM ledger");
   await page.comeBack();
   await isAsking(page);
   gateway.refuse(setUp, 401, "unauthenticated");
+  await page.chooseBase("JPY");
   await page.setFirstBudget("300000");
   await page.tap("#setup-submit");
   await page.says("登录已过期");

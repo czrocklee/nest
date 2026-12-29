@@ -1,7 +1,7 @@
 // Sets up the ledger, once for the household (design §8.1, P1).
 
 import { $, holdPage } from "./dom.js";
-import { parseBudget, shiftMonth, todayInTokyo, yen } from "./entry.js";
+import { currencies, money, parseBudget, shiftMonth, ledgerDay } from "./entry.js";
 import { lastView, showView } from "./views.js";
 import { toast } from "./messages.js";
 import { app, call, isWaitingToStart, page } from "./page.js";
@@ -16,13 +16,20 @@ const kLatest = 3;
 let isBusy = false;
 let statusBefore = "active"; // that of the ledger, for which the page is laid out
 
+function typed() {
+  const startMonth = $("setup-month").value;
+  const baseCurrency = $("setup-currency").value;
+  const initialBudget = baseCurrency ? parseBudget($("setup-budget").value, baseCurrency) : null;
+  return { startMonth, initialBudget, baseCurrency };
+}
+
 function render() {
-  const month = $("setup-month").value;
-  const amount = parseBudget($("setup-budget").value);
+  const { startMonth: month, initialBudget: amount, baseCurrency } = typed();
   $("setup-fields").disabled = isBusy;
-  $("setup-note").textContent = month > todayInTokyo().slice(0, 7) ? t.setup.later(longMonth(month)) : "";
+  $("setup-note").textContent = month > ledgerDay().slice(0, 7) ? t.setup.later(longMonth(month)) : "";
   $("setup-submit").disabled = isBusy || amount === null;
-  $("setup-submit").textContent = amount === null ? t.setup.noBudget : t.setup.submit(longMonth(month), yen(amount));
+  $("setup-submit").textContent = !baseCurrency ? t.setup.pickCurrency
+    : amount === null ? t.setup.noBudget : t.setup.submit(longMonth(month), money(amount, baseCurrency));
 }
 
 // Leaves only the setup while there is no ledger, and only the overview, for the
@@ -38,22 +45,26 @@ export function renderSetup() {
   $("show-overview").disabled = isWaitingToStart();
 
   if (statusBefore === "uninitialized") {
-    const month = todayInTokyo().slice(0, 7);
+    const month = ledgerDay().slice(0, 7);
     const options = Array.from({ length: kLatest - kEarliest + 1 }, (_, i) => {
       const value = shiftMonth(month, kLatest - i);
       return new Option(longMonth(value), value);
     });
     $("setup-month").replaceChildren(...options);
     $("setup-month").value = month;
+    const names = new Intl.DisplayNames(t.tag, { type: "currency" });
+    $("setup-currency").replaceChildren(
+      new Option(t.setup.pickCurrency, ""),
+      ...currencies.map((code) => new Option(`${code} · ${names.of(code)}`, code)),
+    );
     $("setup-status").textContent = "";
     render();
   }
 }
 
 async function submit() {
-  const startMonth = $("setup-month").value;
-  const initialBudget = parseBudget($("setup-budget").value);
-  if (isBusy || page.isStuck || initialBudget === null) {
+  const setup = typed();
+  if (isBusy || page.isStuck || setup.initialBudget === null) {
     return;
   }
   isBusy = true;
@@ -62,7 +73,7 @@ async function submit() {
   const reply = await call(
     "/api/ledger",
     { member: page.me.email },
-    { method: "POST", body: JSON.stringify({ startMonth, initialBudget }) },
+    { method: "POST", body: JSON.stringify(setup) },
   );
   const code = reply.body?.error?.code;
   isBusy = false;

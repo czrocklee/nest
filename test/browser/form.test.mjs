@@ -133,6 +133,39 @@ test("a refund starts from its entry and is one of its own, dated today", async 
   assert.equal(await page.amount(), "¥0");
 });
 
+test("a refund of a new entry cannot reuse a draft from the same ID in another ledger", async (t) => {
+  const { app, page } = await start(t, { isOpen: false });
+  app.record(1800, { merchant: "Old" });
+  await page.open();
+  await page.refund("Old");
+  await page.offers("Old −¥1,800");
+
+  app.replaceLedger("USD");
+  app.sql("UPDATE expense SET request_id = ?, merchant = 'New', currency = 'USD', amount = 1250", crypto.randomUUID());
+  await page.comeBack();
+  await page.refund("New");
+  assert.equal(await page.button(), "记 🍜 外食 New −$12.50");
+  await page.submit();
+  await page.says("已记");
+  const [refund] = app.entries();
+  assert.deepEqual([refund.merchant, refund.currency, refund.amount], ["New", "USD", -1250]);
+});
+
+test("reopening a refund uses the latest amount but keeps a partial refund in progress", async (t) => {
+  const { app, page } = await start(t, { isOpen: false, baseCurrency: "USD" });
+  app.record(1800);
+  app.record(-1800); // the newer refund is not the $18.00 purchase
+  await page.open();
+  await page.refund("$18.00");
+  app.changeElsewhere(1800, "amount = 1250");
+  await page.comeBack();
+  await page.refund("$12.50");
+  assert.equal(await page.amount(), "−$12.5");
+  await page.erase(2);
+  await page.refund("$12.50");
+  assert.equal(await page.amount(), "−$12");
+});
+
 test("an entry just recorded can be taken back, and a double tap does not bring it back", async (t) => {
   const { app, page, gateway } = await start(t);
   await page.record("860", "便利店");
@@ -326,10 +359,12 @@ test("the list tells what the month took and the weekdays", async (t) => {
   await page.submit();
   await page.recorded("−300");
   await page.make("50");
+  await page.look();
+  await page.shows("month-spent", "花了 ¥950");
   await page.openEntry("¥50");
   await page.canSave();
   await page.tapEditor("删除");
-  await page.look();
+  await page.closed();
   await page.shows("month-spent", "花了 ¥900");
   await page.tap("#show-deleted");
   await page.listed("¥50");

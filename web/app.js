@@ -4,21 +4,22 @@ import { billDialog, billsAgree, renderBills } from "./bills.js";
 import { createBudget } from "./budget.js";
 import { createCatalog } from "./catalog.js";
 import { createSettings } from "./dialogs.js";
-import { $, action, redraw } from "./dom.js";
+import { $, action, askBefore, redraw } from "./dom.js";
 import { adjustments, editor, renderEntries, resetEntries, showAll } from "./entries.js";
-import { monthWithin, regroup, todayInTokyo, total } from "./entry.js";
-import { change, forgetYuan, renderDraft, updateChoices } from "./form.js";
+import { configureLedger, monthWithin, regroup, ledgerDay, total } from "./entry.js";
+import { change, drafts, forgetCurrency, isBlank, renderDraft, syncCurrency, updateChoices } from "./form.js";
 import { isHistoryShown, readHistory, resetHistory } from "./history.js";
 import { earlierMonths, listDays, renderDays, resetDays } from "./journal.js";
 import { renderMemories, resetMemories } from "./memories.js";
 import { clearComplaint, complain } from "./messages.js";
 import { renderBalance, renderOverview, renderTrend } from "./overview.js";
-import { app, forgetActiveChoice, indexMemories, kNoBills, kNoMemories, page, read, SignedOut } from "./page.js";
+import { app, forgetActiveChoice, indexMemories, kNoBills, kNoMemories, LedgerChanged, page, read, SignedOut } from "./page.js";
 import { isSearching, resetSearch, search } from "./search.js";
 import { renderSetup } from "./setup.js";
 import { enableSheets } from "./sheets.js";
 import {
   forgetRecorded,
+  hasOnlyCopy,
   knownEpochs,
   memberChanged,
   openOutbox,
@@ -63,8 +64,7 @@ Object.assign(app, {
 
 // Requests can straddle midnight or a write by either member. Check both
 // the month listed and the current one, whose balance stays in the header.
-function agree({ current, listed, months, catalogue, trend, bills, memories }, epoch) {
-  if (memories.epoch !== epoch) return false;
+function agree({ current, listed, months, catalogue, trend, bills, memories }) {
   const { events } = memories;
   if (trend.at(-1)?.month !== current.month || bills.month !== current.month || !billsAgree(bills, current.expenses)) {
     return false;
@@ -93,14 +93,14 @@ function agree({ current, listed, months, catalogue, trend, bills, memories }, e
   });
 }
 
-async function readMonth(month, selected) {
+async function readMonth(month, selected, readList) {
   const query = new URLSearchParams(month === null ? {} : { month });
   const date = month === null ? "" : `?${query}`;
   if (month === selected && page.showsDeleted) query.set("includeDeleted", true);
   const [summary, rows, adjusted] = await Promise.all([
-    month === null || month === selected ? read(`/api/summary${date}`) : null,
-    read(`/api/expenses?${query}`),
-    read(`/api/adjustments${date}`),
+    month === null || month === selected ? readList(`/api/summary${date}`) : null,
+    readList(`/api/expenses?${query}`),
+    readList(`/api/adjustments${date}`),
   ]);
   return {
     ...rows,
@@ -115,20 +115,21 @@ async function readMonth(month, selected) {
 
 async function readLists(ledger) {
   const selected = page.requestedMonth;
-  const today = todayInTokyo();
+  const today = ledgerDay();
   const checks = checksFor(ledger.epoch);
   // null asks the server for its current month. Read each additional month once,
   // even when the journal, the overview and a duplicate check all need it.
   const journal = [null, ...earlierMonths(today, ledger.startMonth)];
   const backdated = checks.map(({ month }) => month).filter((month) => !today.startsWith(month));
   const requested = [...new Set([...journal, selected, ...backdated])];
+  const readList = (path) => read(path, ledger.epoch);
   const [months, catalogue, { merchants }, bills, { months: trend }, memories] = await Promise.all([
-    Promise.all(requested.map((month) => readMonth(month, selected))),
-    read("/api/categories"),
-    read("/api/merchants"),
-    read("/api/bills"),
-    read("/api/trend"),
-    read("/api/memories").then(indexMemories),
+    Promise.all(requested.map((month) => readMonth(month, selected, readList))),
+    readList("/api/categories"),
+    readList("/api/merchants"),
+    readList("/api/bills"),
+    readList("/api/trend"),
+    readList("/api/memories").then(indexMemories),
   ]);
   return {
     months,
@@ -180,6 +181,7 @@ function showActive(ledger, lists, known, addingAdjustments, addingCategories) {
   const { epoch } = ledger;
   const context = { member: page.me.email, epoch };
   Object.assign(page, { ledger, categories, merchants, bills, memories: lists.memories, currentExpenses: current.expenses });
+  syncCurrency();
   page.month = listed === current ? null : listed.month;
   renderSetup();
   forgetRecorded(known);
@@ -187,6 +189,7 @@ function showActive(ledger, lists, known, addingAdjustments, addingCategories) {
   renderBalance(current.summary);
   const expenses = months.flatMap((month) => month.expenses);
   expenses.forEach((expense) => editor.observe(expense, context));
+  editor.render(); // an open receipt can be outside all the months just read
   mentionTwins(expenses, checks);
   listDays(journal, context);
   renderEntries(listed, context);
@@ -197,8 +200,6 @@ function showActive(ledger, lists, known, addingAdjustments, addingCategories) {
   adjustments.observe(months.flatMap((month) => month.adjustments), { epoch, attempts: addingAdjustments });
   catalog.observe(categories, { epoch, attempts: addingCategories });
   renderWaiting();
-  if (isSearching()) search();
-  if (isHistoryShown()) readHistory();
   clearComplaint();
 }
 
@@ -213,7 +214,7 @@ async function refresh({ isAgain = false } = {}) {
     return;
   }
 
-  forgetYuan();
+  forgetCurrency();
   const known = recorded.length;
   const ticket = ++latestRefresh;
   const stale = () => ticket !== latestRefresh || page.isStuck;
@@ -259,6 +260,7 @@ async function refresh({ isAgain = false } = {}) {
     if (page.ledger?.epoch && page.ledger.epoch !== ledger.epoch) {
       showInactive();
     }
+    configureLedger(ledger);
     // An empty database has no epoch and proves no replacement.
     if (ledger.epoch !== undefined) {
       epochs.delete(ledger.epoch);
@@ -279,7 +281,7 @@ async function refresh({ isAgain = false } = {}) {
       return;
     }
 
-    if (!agree(lists, ledger.epoch)) {
+    if (!agree(lists)) {
       if (!isAgain) {
         await refresh({ isAgain: true });
       } else {
@@ -289,6 +291,8 @@ async function refresh({ isAgain = false } = {}) {
     }
 
     showActive(ledger, lists, known, addingAdjustments, addingCategories);
+    if (isSearching()) search({ isAgain });
+    if (isHistoryShown()) readHistory({ isAgain });
 
     if (!wasReviewShown) {
       wasReviewShown = true;
@@ -299,6 +303,10 @@ async function refresh({ isAgain = false } = {}) {
       return;
     }
 
+    if (error instanceof LedgerChanged) {
+      showInactive();
+      if (!isAgain) return refresh({ isAgain: true });
+    }
     if (!(error instanceof SignedOut)) {
       complain(t.session.unread, [readAgainAction()]);
     } else if (!page.isBusy) {
@@ -315,7 +323,7 @@ let changingMonth = false;
 const navigationMonth = () => (changingMonth ? page.requestedMonth : page.month);
 
 function listMonth(month, showsDeleted = page.showsDeleted) {
-  page.requestedMonth = month === todayInTokyo().slice(0, 7) ? null : month;
+  page.requestedMonth = month === ledgerDay().slice(0, 7) ? null : month;
   changingMonth = true;
   page.showsDeleted = showsDeleted;
   $("show-deleted").setAttribute("aria-pressed", String(showsDeleted));
@@ -329,7 +337,7 @@ function showMonth(delta) {
     return;
   }
 
-  const current = todayInTokyo().slice(0, 7);
+  const current = ledgerDay().slice(0, 7);
   const month = monthWithin(navigationMonth() ?? current, delta, page.ledger.startMonth, current);
 
   if (month !== null) {
@@ -339,7 +347,7 @@ function showMonth(delta) {
 
 $("previous-month").addEventListener("click", () => showMonth(-1));
 $("next-month").addEventListener("click", () => showMonth(1));
-$("this-month").addEventListener("click", () => listMonth(todayInTokyo().slice(0, 7)));
+$("this-month").addEventListener("click", () => listMonth(ledgerDay().slice(0, 7)));
 $("show-deleted").addEventListener("click", () => listMonth(navigationMonth(), !page.showsDeleted));
 
 // Only regroup separators that were already in the right places before
@@ -436,9 +444,18 @@ window.addEventListener("storage", ({ key }) => {
 // Each in its own language, for whoever cannot read this one.
 $("languages").append(
   ...otherLanguages.map(([code, { tag, name }]) => {
-    const button = action(name, () => {
+    const switchTo = () => {
       chooseLanguage(code);
       location.reload();
+    };
+    const button = action(name, () => {
+      if (hasOnlyCopy()) {
+        askBefore(t.storage.beforeSwitch, t.ok, () => $("menu").close());
+      } else if (drafts().some((draft) => !isBlank(draft))) {
+        askBefore(t.switchLanguage, name, switchTo, t.dialog.keepEditing);
+      } else {
+        switchTo();
+      }
     });
     button.lang = tag;
     return button;

@@ -1,23 +1,24 @@
 # Nest Agent Guide
 
-Nest is a household budget ledger for two people: a C++26 server (Crow + SQLite) behind Cloudflare Tunnel and Access, a build-free PWA, and a NixOS module consumed by `~/nixos-config`. The design of record is [doc/design.md](doc/design.md); read the sections relevant to a change before editing.
+Nest is a household budget ledger for two people: a C++26 server (Crow + SQLite) behind Cloudflare Tunnel and Access, a build-free PWA, and a NixOS module. The design of record is [doc/design.md](doc/design.md); read the sections relevant to a change before editing.
 
 ## Development workflow
 
-- Enter the pinned environment with `nix develop` (nixpkgs is locked to the same revision as nixos-config).
+- Enter the pinned environment with `nix develop`. The deployment flake (`nixos-config`) uses the same nixpkgs revision; building and testing Nest needs only this checkout.
 - Build and test: `cmake -S . -B build -G Ninja && cmake --build build && ctest --test-dir build --output-on-failure`.
 - Package and sandbox tests: `nix build .#nest`.
-- After changing `web/`, also run the page in Firefox, which neither of these does: `node --test test/browser/*.test.mjs` (about a minute). It needs `firefox` on the `PATH` (or `FIREFOX`) and the test programs in `build/` (or `NEST_BUILD`); `NEST_WEB` tests another copy of the page.
-- Format changed C++ files with `clang-format -i` (`.clang-format` is copied from Aobus); format changed Nix files by name (`nix fmt -- nix/module.nix`); without a name it waits for input.
+- After changing `web/`, also run the page in Firefox, which neither of these does: `node --test test/browser/*.test.mjs`. On a busy host, limit concurrent test files with `node --test --test-concurrency=6 test/browser/*.test.mjs`. It needs `firefox` on the `PATH` (or `FIREFOX`) and the test programs in `build/` (or `NEST_BUILD`); `NEST_WEB` tests another copy of the page.
+- Format changed C++ files with `clang-format -i` using the repository’s `.clang-format`; format changed Nix files by name (`nix fmt -- nix/module.nix`); without a name it waits for input.
 
 ## Repository rules
 
-- Follow the Aobus C++ conventions in spirit: east `const`, `_camelCase` members, `kCamelCase` constants, `opt`/`res` names, `final` concrete classes, nested namespaces, include groups (paired, local/project, third-party, standard).
+- Follow the local C++ conventions: east `const`, `_camelCase` members, `kCamelCase` constants, `opt`/`res` names, `final` concrete classes, nested namespaces, include groups (paired, local/project, third-party, standard).
 - Recoverable failures travel as `nest::Result<T>`. Invalid requests are always 4xx and never abort the process.
 - Contain third-party exceptions (SQLiteCpp, jwt-cpp, nlohmann_json, glaze, Crow, httplib) at the adapter that calls them.
 - The server binds loopback only; never add a bind-address option or an identity bypass to a shipped binary.
 - Every ledger write and its audit record commit in one transaction (design §7.3, §7.4).
-- Until production launches with real data, schema v1 is edited in place and test databases are simply recreated. From launch on, schema changes add a migration step and never edit an applied one (design §7.5).
-- Put every word of the page into both `web/zh.js` and `web/en.js`, as whole sentences; `test/web/text.test.mjs` finds what is missing, unused or written elsewhere.
+- Pre-launch: edit schema v1 in place and recreate test databases. At launch, freeze v1. From then on, add a migration step for each schema change and never edit an applied one (design §§7.5, 15).
+- Put all UI copy in both `web/zh.js` and `web/en.js`. Compose sentences inside each language file so word order and punctuation can differ. Translate server errors by code, not by displaying the English log message. Default category names are shared ledger data, not translations. Run `test/web/text.test.mjs` to catch missing, unused or hard-coded text.
+- Keep the brand artwork and app icons (`web/icon.svg`, `web/icon-*.png`) unmodified unless explicitly authorized. See [the brand license](asset/brand/LICENSE.txt).
 - Use English for code comments, commit messages, and documentation. Write a comment only for constraints, contracts, or reasoning the code cannot show.
 - Commits use Conventional Commits (`feat(server): ...`, `test(ledger): ...`).

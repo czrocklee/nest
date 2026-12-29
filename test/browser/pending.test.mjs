@@ -106,18 +106,72 @@ test("an entry keeps its own date when it is sent the next day", async (t) => {
   );
 });
 
-test("a page that is loaded again sends what was left, although the lists cannot be read", async (t) => {
-  const { app, page, gateway } = await start(t);
-  gateway.loseAnswer(send);
-  await page.record("12");
+async function replayWithoutLedger(page, gateway) {
   await page.waits(1);
   gateway.heal();
   gateway.lose(get("/api/ledger"));
+  const replay = gateway.hold(send);
   await page.load();
-  await page.until(() => document.getElementById("waiting").textContent === "");
-  await gateway.idle();
+  await replay.arrived;
+  // Both reads fail. Only the second warning means the page is done scrolling.
+  await page.toastSays("余额和列表没有更新成功");
+  await page.dismissToast();
+  await page.noToast();
+  await replay.release();
+  await page.says("已补上");
+  await page.toastSays("余额和列表没有更新成功");
+}
+
+async function openReceipt(page) {
+  await page.tap("#notice-text button");
+  await page.until(() => document.getElementById("editor").open);
+}
+
+test("a replayed receipt uses its own currency and day even when the ledger cannot be read", async (t) => {
+  const { app, page, gateway } = await start(t, { isOpen: false, baseCurrency: "USD", timeZone: "Pacific/Kiritimati" });
+  await page.loadAt(`${app.today}T01:00:00+14:00`); // still yesterday in Tokyo
+  await page.unlocked();
+  gateway.loseAnswer(send);
+  await page.record("12.34", "外食");
+  await replayWithoutLedger(page, gateway);
+  assert.equal(await page.notice(), "已补上：今天 外食 $12.34");
+  await page.waits(0);
   assert.deepEqual(await page.waiting(), []);
-  assert.equal(app.count(12), 1);
+  assert.equal(app.count(1234), 1);
+
+  await openReceipt(page);
+  assert.equal(await page.run(() => document.getElementById("editor-date").max), app.today);
+  await page.canSave();
+  assert.match(await page.text("editor-summary"), / \$12\.34$/);
+  assert.equal(await page.value("editor-amount"), "12.34");
+  await page.tapEditor("删除");
+  await page.closed();
+  assert.equal(app.count(1234), 0);
+  assert.equal(app.audits("delete"), 1);
+});
+
+test("a backdated receipt is not called today before the ledger arrives, and its open editor follows midnight", async (t) => {
+  const { app, page, gateway } = await start(t, { isOpen: false, timeZone: "Pacific/Kiritimati" });
+  await page.loadAt(`${app.thisMonth}-02T01:00:00+14:00`);
+  await page.unlocked();
+  gateway.loseAnswer(send);
+  await page.setDate(`${app.thisMonth}-01`);
+  await page.record("12");
+  await replayWithoutLedger(page, gateway);
+  assert.doesNotMatch(await page.notice(), /今天/);
+  await openReceipt(page);
+  await page.fill({ note: "mine" });
+
+  await page.setToday(`${app.thisMonth}-03`);
+  gateway.heal();
+  await page.comeBack();
+  await page.unlocked();
+  const bounds = await page.run(() => {
+    const date = document.getElementById("editor-date");
+    return [date.min, date.max];
+  });
+  assert.deepEqual(bounds, [`${app.startMonth}-01`, `${app.thisMonth}-03`]);
+  assert.equal(await page.value("editor-note"), "mine");
 });
 
 test("an entry the server cannot take now does not keep the next one from it", async (t) => {
@@ -159,7 +213,7 @@ test("a waiting entry can be sent by hand", async (t) => {
   await page.says("不会重复记");
   assert.equal(await page.choices(), kChoices);
   await gateway.asks(send, () => page.choose("现在补发"));
-  await page.says("先留在这台设备上"); // it failed again, and the page says so
+  await page.says("先留在这台设备上，页面打开时会自动重试"); // it failed again, and the page says so
   gateway.heal();
   await page.openWaiting("¥18");
   await page.choose("现在补发");
@@ -206,7 +260,7 @@ test("without a connection an entry is neither given up nor given back", async (
   for (const choice of ["不要了", "改一下"]) {
     await page.openWaiting("¥24");
     await page.choose(choice);
-    await page.says("现在连不上");
+    await page.says("暂时无法确认");
     await page.unlocked();
     assert.equal(await page.amount(), "¥0");
     await page.choose("先放着");
@@ -289,6 +343,22 @@ for (const [fields, word] of [
   });
 }
 
+test("news of an edited foreign payment does not pair the original amount with the new conversion", async (t) => {
+  const { app, page, gateway } = await start(t, { baseCurrency: "USD" });
+  app.setRate("1.1");
+  gateway.loseAnswer(send);
+  await page.chooseCurrency("EUR");
+  await page.record("12.34", "外食");
+  await page.waits(1);
+  app.changeElsewhere(1357, "amount = 5500, original_amount = 5000");
+  gateway.heal();
+  await page.reconnect();
+  await page.toastSays("修改过");
+  const news = await page.toasts();
+  assert.match(news, /外食 €12\.34/);
+  assert.doesNotMatch(news, /\$55\.00/);
+});
+
 test("a late answer does not bring back a merchant corrected since", async (t) => {
   const { app, page, gateway } = await start(t);
   const held = gateway.hold(send, { at: "answer" });
@@ -328,7 +398,7 @@ for (const [name, act] of [
     async (page, gateway) => {
       gateway.loseAnswer(abandon);
       await page.choose("改一下");
-      await page.says("现在连不上");
+      await page.says("暂时无法确认");
       gateway.heal();
       await page.reconnect();
       await page.says("没有记上：今天 外食 711 ¥16。要记的话");

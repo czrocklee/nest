@@ -31,8 +31,9 @@ test("every language has the same entries, which take the same", () => {
 
 // What stands for the arguments must come back out, or something is not told.
 test("no text leaves out what it is given", () => {
-  const kOptional = { "session.signedOut": [0, "W"] }; // no entries, nothing to lose
   const kCases = {
+    "session.signedOut": [2, true],
+    "entry.kept": ["A", true],
     "twin.question": ["A", 7, "C"],
     "timings.summary": [11, 12, "13", true],
     "form.missing": [["A", "B"]],
@@ -50,9 +51,35 @@ test("no text leaves out what it is given", () => {
       assert.doesNotMatch(text, /undefined|null|NaN/, `${code} ${path}`);
     }
 
-    assert.equal(words.session.signedOut(...kOptional["session.signedOut"]).includes("W"), false);
     assert.equal(words.join("a", undefined, "", "b").match(/a|b/g).length, 2);
   }
+});
+
+test("yuan keeps both decimal places in English and preserves digits still being typed in either language", () => {
+  const { zh, en } = kLanguages;
+  assert.equal(en.yuan("12", ".80"), "CN¥12.80");
+  assert.equal(zh.yuan("12", ".80"), "12.8元");
+  assert.equal(en.yuan("12.00"), "CN¥12.00");
+  assert.equal(zh.yuan("12.00"), "12.00元");
+});
+
+test("only a page holding the sole copy warns against closing it", () => {
+  for (const [code, words] of Object.entries(kLanguages)) {
+    const newTab = code === "en" ? /new tab/ : /新标签页/;
+    const loss = code === "en" ? /clos(e|ing)/i : /关闭/;
+    for (const count of [1, 2]) {
+      const warning = words.session.signedOut(count, true);
+      assert.match(warning, newTab);
+      assert.match(warning, loss);
+      assert.match(words.session.switchBack(count), newTab);
+      assert.doesNotMatch(words.session.signedOut(count, false), loss);
+    }
+    assert.doesNotMatch(words.session.signedOut(0, true), loss);
+    assert.match(words.entry.kept("A", true), loss);
+    assert.doesNotMatch(words.entry.kept("A", false), loss);
+  }
+  assert.match(t.session.signedOut(2, true), /2 entries/);
+  assert.doesNotMatch(t.session.signedOut(2, true), /loses it/);
 });
 
 test("the page names only entries that exist, and all of them", () => {

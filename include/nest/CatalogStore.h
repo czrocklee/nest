@@ -45,6 +45,7 @@ namespace nest
 
   struct Catalog final
   {
+    std::optional<std::string> optEpoch{};
     std::vector<Category> categories{};
     std::vector<std::int64_t> byUse{};
     std::vector<std::int64_t> lately{};
@@ -81,7 +82,7 @@ namespace nest
     // The merchants of the entries, latest first. Under one category, names that
     // differ only in the case of A to Z are one merchant, spelled as in its
     // latest entry.
-    Result<std::vector<Merchant>> merchants() const;
+    Result<LedgerList<Merchant>> merchants() const;
 
     // Both write the category and its audit record in one transaction, and
     // return every category as it is then. CategoryNameTaken for a name that

@@ -42,6 +42,28 @@ test("settings are not offered until the first read succeeds", async (t) => {
   await page.openBudget();
 });
 
+test("a quote fetched across a ledger change cannot become a final quote for the wrong currency", async (t) => {
+  const { app, page, gateway } = await start(t);
+  const held = gateway.hold(get("/api/exchange-rate"));
+  await page.tap("#currency");
+  await page.type("10");
+  await page.pick("外食");
+  await held.arrived;
+  app.replaceLedger("EUR");
+  app.setRate("0.13");
+  await held.release();
+  await gateway.idle();
+  assert.equal(await page.button(), "记 🍜 外食 10元");
+
+  app.replaceLedger("JPY");
+  app.setRate("20");
+  await page.comeBack();
+  await page.offers("10元 ≈ ¥200");
+  await page.submit();
+  await page.says("10元（¥200）");
+  assert.equal(app.count(200), 1);
+});
+
 test("a new ledger never inherits a month outside its range", async (t) => {
   const { app, page, gateway } = await start(t);
   await page.look();
@@ -178,7 +200,7 @@ test("a finding survives failed calls and an expired session", async (t) => {
   gateway.lose(get("/api/me"));
   await page.openWaiting("¥61");
   await page.choose("不要了");
-  await page.says("现在连不上");
+  await page.says("暂时无法确认");
   gateway.heal();
   await page.choose("不要了");
   await page.says("已放弃");
@@ -208,9 +230,9 @@ test("an ID that stands for another entry shows both, also after a reload", asyn
   await page.make("199", "外食");
   await page.useRequestId(kRequestId);
   await page.record("62", "超市日用");
-  await page.says("用在另一笔上");
+  await page.says("请先核对另一笔记录");
   await page.load();
-  await page.says("用在另一笔上：A 今天 外食 ¥199");
+  await page.says("请先核对另一笔记录再决定是否重记：A 今天 外食 ¥199");
   assert.match(await page.notice(), /^没有记上：今天 超市日用 ¥62/);
   await page.choose("不要了");
   await page.says("已放弃");

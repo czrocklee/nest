@@ -20,7 +20,7 @@ self: {
       user = mkOption {
         type = types.str;
         default = "nest-${name}";
-        description = "Static system user owning this instance's state.";
+        description = "System account that runs this instance and owns its state, not a ledger member.";
       };
       publicOrigin = mkOption {
         type =
@@ -31,7 +31,7 @@ self: {
           in
             port == null || (lib.head port != "443" && lib.toInt (lib.head port) <= 65535));
         example = "https://nest.example.com";
-        description = "Origin the members' browsers send, without the default port. Writes from any other origin are refused.";
+        description = "Public HTTPS origin in lowercase, including `https://` but no trailing slash or default port (`:443`). Writes from any other origin are refused.";
       };
       access.audience = mkOption {
         type = types.nonEmptyStr;
@@ -64,16 +64,16 @@ in {
     access.teamDomain = mkOption {
       type = types.str;
       example = "household.cloudflareaccess.com";
-      description = "Cloudflare Access team domain: the token issuer and the source of its signing keys.";
+      description = "Cloudflare Access team domain (`TEAM.cloudflareaccess.com`), without `https://` or a path. Nest uses it to verify the token issuer and fetch signing keys.";
     };
 
     users = mkOption {
       type = types.attrsOf types.str;
       example = {"a@example.com" = "A";};
       description = ''
-        Members allowed to use the ledger, as email -> display name. An
-        Access-authenticated email outside this list gets 403. The list is
-        written to the Nix store.
+        Ledger members for all instances, keyed by email with display names as values.
+        Access-authenticated emails outside this list get HTTP 403. All local users
+        can read the emails and display names in the Nix store.
       '';
     };
 
@@ -99,7 +99,7 @@ in {
       }
       {
         assertion = lib.allUnique instanceUsers;
-        message = "services.nest: each instance needs its own user";
+        message = "services.nest: each instance needs its own system account (user)";
       }
     ];
 

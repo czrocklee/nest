@@ -60,7 +60,7 @@ const rows = (page, id) =>
     (id) =>
       [...document.getElementById(id).querySelectorAll(".day, .item")]
         .filter(isShown)
-        .map((row) => (row.matches(".day") ? row.textContent : row.querySelector(".yen").textContent)),
+        .map((row) => (row.matches(".day") ? row.textContent : row.querySelector(".money").textContent)),
     id,
   );
 
@@ -180,7 +180,7 @@ test("moving entries around an unchanged day keeps its buttons and the reader's 
   assert.ok(await page.run(() => document.activeElement === window.kept[0] && window.kept[1].isConnected));
   for (const id of ["entries", "days-list"]) {
     const amounts = await page.run(
-      (id) => [...document.querySelectorAll(`#${id} .item .yen`)].map((e) => e.textContent),
+      (id) => [...document.querySelectorAll(`#${id} .item .money`)].map((e) => e.textContent),
       id,
     );
     assert.deepEqual(amounts, ["¥100", "¥200", "¥300"]);

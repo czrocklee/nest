@@ -53,6 +53,19 @@ test("only a long pull from the handle dismisses the breakdown", async (t) => {
   await page.until(() => !document.getElementById("breakdown").open);
 });
 
+// The prompt can be open before the next layout places it beside ×. A tap
+// at its initial coordinates can hit the backdrop instead of Keep editing.
+async function placedDiscard(page, dialog) {
+  await page.until((dialog) => {
+    const box = (id) => document.getElementById(id).getBoundingClientRect();
+    const close = box(`${dialog}-close`);
+    const prompt = box("decision");
+    return prompt.top >= close.bottom && prompt.top <= close.bottom + 16 &&
+      Math.abs(prompt.right - close.right) <= 16 && prompt.left >= 0 && prompt.bottom <= innerHeight &&
+      box("proceed").right <= box("decline").left && box("decline").right >= close.left;
+  }, dialog);
+}
+
 test("dismissing a discard question keeps the edit, whichever gesture opened it", async (t) => {
   const { app, page } = await start(t, { isOpen: false });
   app.record(1280);
@@ -64,6 +77,7 @@ test("dismissing a discard question keeps the edit, whichever gesture opened it"
   await page.tapAt(100, 5);
   await page.until(() => document.getElementById("editor").open && !document.getElementById("editor").inert && !document.getElementById("decision").open);
   await pull(page, "#editor-title", 90);
+  await placedDiscard(page, "editor");
   await page.tap("#decline", "继续编辑");
   await page.until(() => !document.getElementById("decision").open);
   assert.equal(await page.value("editor-note"), "lunch");
@@ -87,14 +101,7 @@ for (const language of ["zh", "en"]) {
     await page.shows("decision-title", language === "zh" ? "放弃未保存的修改" : "Discard");
     for (const [width, height] of [[390, 844], [320, 640]]) {
       await page.resize(width, height);
-      await page.until(() => {
-        const box = (id) => document.getElementById(id).getBoundingClientRect();
-        const close = box("editor-close");
-        const prompt = box("decision");
-        return prompt.top >= close.bottom && prompt.top <= close.bottom + 16 &&
-          Math.abs(prompt.right - close.right) <= 16 && prompt.left >= 0 && prompt.bottom <= innerHeight &&
-          box("proceed").right <= box("decline").left && box("decline").right >= close.left;
-      });
+      await placedDiscard(page, "editor");
       const wrapped = await page.run(() => {
         const range = document.createRange();
         return ["decision-title", "proceed", "decline"].filter((id) => {
@@ -115,6 +122,7 @@ test("a reverted edit closes without a prompt, but a pending write takes no dism
   await page.openAdjustment();
   await page.tap(".ways label", "拿出去");
   await page.pressEscape();
+  await placedDiscard(page, "adjustment");
   await page.tap("#decline", "继续编辑");
   await page.tap(".ways label", "放进来");
   await page.tapAt(110, 6);

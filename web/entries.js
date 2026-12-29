@@ -5,10 +5,10 @@ import { openBill } from "./bills.js";
 import { createSettings } from "./dialogs.js";
 import { $, action, element, hold, holdPage, listItem, makeWhat } from "./dom.js";
 import { createEditor } from "./editor.js";
-import { isPartOf, signedYen, todayInTokyo, total, yen, yuan } from "./entry.js";
+import { isPartOf, money, signedMoney, ledgerDay, total } from "./entry.js";
 import { startRefund } from "./form.js";
 import { clearDone, clearReceipt, done, tellDone, toast } from "./messages.js";
-import { app, call, categoryOf, eventTitle, isInYuan, nameOf, nameOfDay, page, recorderOf } from "./page.js";
+import { app, call, categoryOf, eventTitle, isForeign, nameOf, nameOfDay, page, recorderOf } from "./page.js";
 import { makeWaiting } from "./sending.js";
 import { longMonth, t, weekdayOf } from "./text.js";
 import { review, reviewing } from "./twins.js";
@@ -33,7 +33,7 @@ export const editor = createEditor({
         clearDone();
         editor.restore(expense, context);
       });
-      const text = t.about(t.editor.done[kind], nameOf(expense));
+      const text = t.about(t.editor.done[kind], nameOf(expense, context));
       tellDone(toastId(expense, context), text, kind === "remove" ? [undo] : []);
     }
 
@@ -77,7 +77,7 @@ function makeAdjustment(adjustment, context) {
   item.append(
     makeWhat("⚖️", adjustment.reason, t.list.adjustment),
     element("span", "who", recorderOf(adjustment)),
-    element("span", "yen", signedYen(adjustment.amount)),
+    element("span", "money", signedMoney(adjustment.amount)),
   );
   return listItem(item);
 }
@@ -114,7 +114,7 @@ export function dayList(id, makeRows) {
   const list = $(id);
   let shown = new Map();
   let scope;
-  return (days = [], context, today = todayInTokyo()) => {
+  return (days = [], context, today = ledgerDay()) => {
     // A button closes over the member and epoch as well as the entry.
     const nextScope = JSON.stringify([context, today, page.categories]);
     const next = new Map();
@@ -169,13 +169,13 @@ function makeExpense(expense, context) {
     makeWhat(
       category?.icon ?? "",
       expense.merchant ?? category?.name,
-      [expense.merchant !== null && category?.name, isInYuan(expense) && yuan(expense.originalAmount)]
+      [expense.merchant !== null && category?.name, isForeign(expense) && money(expense.originalAmount, expense.currency)]
         .filter(Boolean)
         .join(" "),
       [eventTitle(expense.eventId), expense.note].filter(Boolean).join(" · "),
     ),
     reviewing(expense.id) ? element("span", "who warn", t.nav.check) : element("span", "who", recorderOf(expense)),
-    element("span", expense.amount < 0 ? "yen back" : "yen", yen(expense.amount)),
+    element("span", expense.amount < 0 ? "money back" : "money", money(expense.amount)),
   );
   if (expense.deletedAt !== null) {
     item.setAttribute("aria-label", t.list.deleted([...item.children].map((part) => part.textContent).join(" ")));
@@ -205,7 +205,7 @@ function renderList() {
     const { count, amount } = total(shown);
     const merchant = filter.merchant === null ? t.overview.noMerchant : filter.merchant;
     $("filter-name").textContent = [icon, name, merchant].filter(Boolean).join(" ");
-    $("filter-sum").textContent = t.list.sum(count, yen(amount));
+    $("filter-sum").textContent = t.list.sum(count, money(amount));
   }
 
   const days = groupDays(shown, adjusted);
@@ -244,9 +244,9 @@ export function resetEntries() {
 
 export function renderEntries({ month, expenses, adjustments }, context) {
   $("month").textContent = longMonth(month);
-  $("month-spent").textContent = t.list.spent(yen(total(expenses).amount));
+  $("month-spent").textContent = t.list.spent(money(total(expenses).amount));
   $("previous-month").disabled = month <= page.ledger.startMonth;
-  $("next-month").disabled = month >= todayInTokyo().slice(0, 7);
+  $("next-month").disabled = month >= ledgerDay().slice(0, 7);
   $("this-month").hidden = page.month === null;
   $("month-bar").hidden = false;
   $("show-deleted").hidden = false;

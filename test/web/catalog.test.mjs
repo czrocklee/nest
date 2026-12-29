@@ -35,10 +35,10 @@ test("an edit is stored only as the next version of its category", () => {
 });
 
 test("a merchant's prefix ignores the case of A to Z only", () => {
-  const merchants = ["SUMMIT", "Sum", "すき家", "École", "Summit"].map((name, categoryId) => ({ name, categoryId }));
+  const merchants = ["SUMMIT", "Sum", "面包店", "École", "Summit"].map((name, categoryId) => ({ name, categoryId }));
   const matches = (typed) => findMerchants(merchants, { categoryId: 4, typed });
   assert.deepEqual(matches("sUm"), ["Summit", "Sum"]);
-  assert.deepEqual(matches("す"), ["すき家"]);
+  assert.deepEqual(matches("面"), ["面包店"]);
   assert.deepEqual(matches("é"), []);
   assert.deepEqual(matches("Summit"), ["Summit"]);
 });

@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <format>
 #include <span>
 #include <string>
 
@@ -48,7 +49,8 @@ int main(int argc, char** argv)
           return nest::LedgerStore{connection}.setup(nest::LedgerSetupRequest{.startMonth = options.startMonth,
                                                                               .initialBudget = options.initialBudget,
                                                                               .actor = options.actor,
-                                                                              .requestedAt = requestedAt},
+                                                                              .requestedAt = requestedAt,
+                                                                              .baseCurrency = options.baseCurrency},
                                                      calendarRes->localMonth(requestedAt));
         });
 
@@ -58,9 +60,15 @@ int main(int argc, char** argv)
     return 1;
   }
 
-  std::printf("ledger %s: start %s, epoch %s\n",
+  auto const scale = nest::scale(res->baseCurrency);
+  auto const budget = scale == 1
+                        ? std::to_string(options.initialBudget)
+                        : std::format("{}.{:02}", options.initialBudget / scale, options.initialBudget % scale);
+  std::printf("ledger %s: start %s, monthly budget %s %s, epoch %s\n",
               std::string{nest::ledgerStatusName(res->status)}.c_str(),
               nest::formatMonth(*res->optStartMonth).c_str(),
+              std::string{nest::currencyName(res->baseCurrency)}.c_str(),
+              budget.c_str(),
               res->optEpoch->c_str());
   return 0;
 }

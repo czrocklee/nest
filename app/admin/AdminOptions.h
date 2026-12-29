@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <nest/Currency.h>
 #include <nest/Error.h>
 
 #include <chrono>
@@ -20,12 +21,11 @@ namespace nest::admin
     std::string timeZone = "Asia/Tokyo";
     std::chrono::year_month startMonth{};
     std::int64_t initialBudget = 0;
+    Currency baseCurrency = Currency::Jpy;
     std::string actor{};
   };
 
-  // Parses `nest-admin --db PATH [--time-zone NAME] setup --start-month YYYY-MM
-  // --budget YEN --actor EMAIL`. Unknown, repeated, or valueless options are
-  // errors, and every value is validated before any database is opened.
+  // All options are validated before opening the database.
   Result<SetupOptions> parseAdminOptions(std::span<char const* const> arguments);
 
   std::string_view adminUsage() noexcept;

@@ -94,7 +94,8 @@ export function createCatalog(host) {
     }
 
     const { session } = dialog;
-    if (session.context.epoch !== host.page.ledger?.epoch) {
+    const { epoch } = session.context;
+    if (body.epoch !== epoch || host.page.ledger?.epoch !== epoch) {
       dialog.end(t.catalog.checkRestored, "restored");
       return;
     }
@@ -103,8 +104,6 @@ export function createCatalog(host) {
     show(categories);
     const stored = addedBy(categories, session.requestId);
     if (stored) {
-      // The list can name the category. Only a page refresh also checks the
-      // ledger epoch, so leave settlement of the request to that refresh.
       offerEdit(stored, t.catalog.listed(labelOf(stored)));
       host.onStale();
     }

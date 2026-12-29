@@ -86,7 +86,7 @@ namespace nest
     try
     {
       auto const snapshot = SQLite::Transaction{_connection, SQLite::TransactionBehavior::DEFERRED};
-      auto catalog = Catalog{.categories = readCategories(_connection)};
+      auto catalog = Catalog{.optEpoch = detail::readEpoch(_connection), .categories = readCategories(_connection)};
       // The audit record keeps an expense as it was recorded.
       auto query = SQLite::Statement{
         _connection,
@@ -119,20 +119,21 @@ namespace nest
     }
   }
 
-  Result<std::vector<Merchant>> CatalogStore::merchants() const
+  Result<LedgerList<Merchant>> CatalogStore::merchants() const
   {
     try
     {
+      auto const snapshot = SQLite::Transaction{_connection, SQLite::TransactionBehavior::DEFERRED};
+      auto merchants = LedgerList<Merchant>{.optEpoch = detail::readEpoch(_connection)};
       // Beside max(), merchant is that of the latest entry.
       auto query = SQLite::Statement{_connection,
                                      "SELECT merchant, category_id, max(id) AS latest FROM expense "
                                      "WHERE merchant IS NOT NULL AND deleted_at IS NULL "
                                      "GROUP BY category_id, merchant COLLATE NOCASE ORDER BY latest DESC"};
-      auto merchants = std::vector<Merchant>{};
 
       while (query.executeStep())
       {
-        merchants.push_back(
+        merchants.rows.push_back(
           Merchant{.name = query.getColumn(0).getString(), .categoryId = query.getColumn(1).getInt64()});
       }
 

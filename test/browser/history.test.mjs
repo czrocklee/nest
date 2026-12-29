@@ -7,9 +7,9 @@ import { get, send } from "./gateway.mjs";
 import { start } from "./harness.mjs";
 
 const audit = get("/api/audit");
-const kLongName = "一家名字特别特别长的北海道海鲜居酒屋涩谷店";
+const kLongName = "一家名字特别特别长的海湾海鲜餐厅旧码头分店";
 
-// So many budget changes by the other member, of 1 yen, 2 yen and so on.
+// Budget changes by the other member, in consecutive minor units.
 function log(app, count, from = 1) {
   for (let i = from; i < from + count; ++i) {
     app.sql(
@@ -52,6 +52,20 @@ test("the changes made on the page are listed with what was there before", async
   await page.hasChanges(3);
 });
 
+test("the ledger time zone sets both the audit date and clock, even with the default currency", async (t) => {
+  const { app, page, gateway } = await start(t, { isOpen: false, timeZone: "Etc/UTC" });
+  await page.loadAt(`${app.today}T02:00:00Z`); // Today is the same in UTC and Tokyo.
+  await page.unlocked();
+  log(app, 1);
+  await page.openHistory();
+  await page.hasChanges(2);
+  assert.match(await page.text("changes"), /2020年1月31日 周五.*? 15:05/);
+
+  gateway.rewrite(get("/api/ledger"), (ledger) => ({ ...ledger, timeZone: "Asia/Tokyo" }));
+  await page.comeBack();
+  await page.until(() => /2020年2月1日 周六.*? 00:05/.test(document.getElementById("changes").textContent));
+});
+
 test("older changes are read on, and later ones join them", async (t) => {
   const { app, page, gateway } = await start(t);
   log(app, 120);
@@ -87,6 +101,48 @@ test("older changes are read on, and later ones join them", async (t) => {
   await page.tap("#history-older");
   await page.hasChanges(100);
   assert.deepEqual(amountsOf(await page.changes()), Array.from({ length: 100 }, (_, i) => 173 - i));
+});
+
+test("a replacement discovered on an older history page starts over in its own currency", async (t) => {
+  const { app, page, gateway } = await start(t);
+  log(app, 55);
+  await page.openHistory();
+  await page.hasChanges(50);
+
+  app.replaceLedger("USD");
+  app.sql("DELETE FROM audit_log");
+  log(app, 1, 150000);
+  const ledger = gateway.hold(get("/api/ledger"));
+  await page.tap("#history-older");
+  await ledger.arrived;
+  assert.deepEqual(await page.changes(), []);
+  await ledger.release();
+  await page.shows("changes", "$1,500.00");
+  assert.equal((await page.changes()).length, 1);
+  assert.equal(await page.isVisible("history-older"), false);
+});
+
+test("history can be the first read to discover a replacement during a routine refresh", async (t) => {
+  const { app, page, gateway } = await start(t);
+  await page.openHistory();
+  await page.hasChanges(1);
+  const late = gateway.hold(audit);
+  await page.comeBack();
+  await late.arrived;
+  app.replaceLedger("USD");
+  log(app, 1, 150000);
+  await late.release();
+  await page.shows("changes", "$1,500.00");
+});
+
+test("history retries an epoch mismatch only once and never draws the wrong page", async (t) => {
+  const { page, gateway } = await start(t);
+  gateway.rewrite(audit, (body) => ({ ...body, epoch: crypto.randomUUID() }));
+  await page.openHistory();
+  await page.shows("history-status", "没能读取");
+  await gateway.idle();
+  assert.equal(gateway.sent(audit).length, 2);
+  assert.deepEqual(await page.changes(), []);
 });
 
 test("a history that cannot be read says so and can be read again", async (t) => {

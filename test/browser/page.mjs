@@ -14,10 +14,13 @@ const kBackspace = "\uE003";
 // Every script run in the page can use this: as a person sees it, not only laid out.
 const kIsShown = "const isShown = (e) => e.checkVisibility({ visibilityProperty: true, opacityProperty: true });";
 
-// A pattern for this text in which an amount is a whole one: ¥12 is neither
-// ¥120 nor -¥12.
-const whole = (text) =>
-  (text.startsWith("¥") ? "(?<![-−])" : "") + RegExp.escape(text) + (/\d$/.test(text) ? "(?!,?\\d)" : "");
+// A whole amount: ¥12 is neither −¥12 nor CN¥12, and 3元 is not the end of 1.3元.
+const prefixed = /^[-−]?(?:[¥$€£]|CN¥)\d/;
+const yuan = /^[-−]?[\d,.]+元$/;
+const whole = (text) => {
+  const before = prefixed.test(text) ? "(?<![-−]|CN)" : yuan.test(text) ? "(?<![-−\\d,.])" : "";
+  return before + RegExp.escape(text) + (/\d$/.test(text) ? "(?![,.]?\\d)" : "");
+};
 
 const kDown = { type: "pointerDown", button: 0 };
 const kUp = { type: "pointerUp", button: 0 };
@@ -124,10 +127,12 @@ export class Page {
   setToday = (day) => this.run(changeDay, `${day}T00:00:00+09:00`);
   passDay = () => this.run(changeDay);
 
-  async loadTomorrow() {
-    await this.preload(changeDay);
+  async loadAt(instant) {
+    await this.preload(`() => (${changeDay})(${JSON.stringify(instant)})`);
     await this.load();
   }
+
+  loadTomorrow = () => this.loadAt(Date.now() + 24 * 60 * 60 * 1000);
 
   // Runs script before the page does on every later load; returns how to stop it.
   async preload(script) {
@@ -362,6 +367,8 @@ export class Page {
 
   chooseStart = (month) => this.#put("setup-month", month);
 
+  chooseBase = (currency) => this.#put("setup-currency", currency);
+
   setFirstBudget = (amount) => this.#put("setup-budget", amount);
 
   // ---- the entry form
@@ -442,6 +449,8 @@ export class Page {
 
   setDate = (date) => this.#put("date", date, "change");
 
+  chooseCurrency = (code) => this.#put("currency-code", code, "change");
+
   async record(digits, category = "其他") {
     await this.type(digits);
     await this.pick(category);
@@ -512,7 +521,12 @@ export class Page {
   // ---- the list
 
   // An amount is looked for where the row shows it, not in a merchant or note.
-  static #inRow = (text) => `:is(#entries, #preview, #days-list) .item:not(.pending)${/^−?¥/.test(text) ? " .yen" : ""}`;
+  static #inRow(text) {
+    const row = ":is(#entries, #preview, #days-list) .item:not(.pending)";
+    if (prefixed.test(text)) return `${row} .money`;
+    // Yuan can also be the original amount beside the category.
+    return yuan.test(text) ? `${row} :is(.money, .kind)` : row;
+  }
 
   listed = (text) =>
     this.until(
@@ -725,14 +739,14 @@ export class Page {
       }
     }, "a@example.test");
 
-  // As if another tab had recorded an entry that it cannot send.
+  // An older tab omits the currency. Whitespace makes reserialization on retry detectable.
   addElsewhere = (amount) =>
     this.run(
       async (member, amount, spentOn) => {
         const { Outbox } = await import("/pending.js");
         const { epoch } = await (await fetch("/api/ledger")).json();
         const requestId = crypto.randomUUID();
-        const body = JSON.stringify({ requestId, amount, categoryId: 19, spentOn });
+        const body = JSON.stringify({ requestId, amount, categoryId: 19, spentOn }, null, 2);
         await (await Outbox.open(member)).add({ member, epoch, requestId, categoryName: "其他", body });
       },
       "a@example.test",

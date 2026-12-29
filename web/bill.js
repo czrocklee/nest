@@ -1,7 +1,7 @@
 // Monthly reminders, including unanswered changes after the dialog closes (§7.8).
 
 import { $ } from "./dom.js";
-import { groupDigits, merchantKey, parseAmount, yen } from "./entry.js";
+import { digitsOf, groupDigits, maxEnteredAmount, merchantKey, money, parseAmount } from "./entry.js";
 import { createDialog, kRefusals, outcomeOf } from "./settings.js";
 import { t } from "./text.js";
 
@@ -16,13 +16,16 @@ export function createBill(host) {
   const dialog = createDialog("bill", host, {
     describe,
     // One left out this month is due again.
-    submit: () => write($("bill-submit").textContent, { amount: typed(), skippedMonth: null }),
+    submit: () => write({ amount: typed(), skippedMonth: null }),
   });
 
   // An amount that differs each month is null, and one that is none undefined.
   function typed() {
     const text = $("bill-amount").value;
-    return text.trim() === "" ? null : (parseAmount(text) ?? undefined);
+    if (text.trim() === "") return null;
+    const { baseCurrency } = dialog.session.context;
+    const max = maxEnteredAmount(baseCurrency, baseCurrency);
+    return parseAmount(text, max, baseCurrency) ?? undefined;
   }
 
   function describe() {
@@ -78,7 +81,7 @@ export function createBill(host) {
   }
 
   // A null change deletes the bill.
-  async function write(verb, change) {
+  async function write(change) {
     const { bill, name, context } = dialog.session;
     dialog.session.status = "";
     const ticket = begin(dialog.session);
@@ -104,7 +107,9 @@ export function createBill(host) {
         onResult(ticket.key, t.bill.skipped(name), false, () => undoSkip({ bill: kept, name, context }));
       } else {
         const amount = change?.amount ?? null;
-        const news = change === null ? t.bill.removed(name) : t.bill.saved(name, amount === null ? null : yen(amount));
+        const news = change === null
+          ? t.bill.removed(name)
+          : t.bill.saved(name, amount === null ? null : money(amount, context.baseCurrency));
         onResult(ticket.key, news, false);
       }
       if (isShown) {
@@ -126,16 +131,16 @@ export function createBill(host) {
     }
 
     unanswered = outcome === "rejected" ? null : ticket;
-    dialog.session.status = outcome === "rejected" ? t.rejections[reply.body.error.code] : t.bill.again(verb);
+    dialog.session.status = outcome === "rejected" ? t.rejections[reply.body.error.code] : t.bill.again;
     dialog.render();
   }
 
   $("bill-amount").addEventListener("input", dialog.render);
-  $("bill-remove").addEventListener("click", () => write(t.bill.remove, null));
+  $("bill-remove").addEventListener("click", () => write(null));
   $("bill-skip").addEventListener("click", () => {
     const { bill, month } = dialog.session;
     const amount = typed();
-    write(t.bill.skip, { amount: amount === undefined ? bill.amount : amount, skippedMonth: month });
+    write({ amount: amount === undefined ? bill.amount : amount, skippedMonth: month });
   });
   // The list still has the bill as it was before the change that got no answer.
   $("bill").addEventListener("close", () => {
@@ -150,7 +155,8 @@ export function createBill(host) {
     open({ bill, month, name }) {
       dialog.open({ bill, month, name, isLoaded: true });
       $("bill-name").textContent = bill.skippedMonth === month ? t.bill.nameSkipped(name) : name;
-      $("bill-amount").value = bill.amount === null ? "" : groupDigits(String(bill.amount));
+      const { baseCurrency } = dialog.session.context;
+      $("bill-amount").value = bill.amount === null ? "" : groupDigits(digitsOf(bill.amount, baseCurrency));
       dialog.markClean();
       dialog.rest();
       dialog.render();

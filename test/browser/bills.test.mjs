@@ -9,8 +9,8 @@ import { start } from "./harness.mjs";
 
 const kSwimming = { category: "课外班", merchant: "游泳" };
 
-async function startWithBill(t, { amount = 11_000 } = {}) {
-  const { app, page, gateway } = await start(t);
+async function startWithBill(t, { amount = 11_000, baseCurrency } = {}) {
+  const { app, page, gateway } = await start(t, { baseCurrency });
   app.sql("INSERT INTO bill (category_id, merchant, amount) SELECT id, '游泳', ? FROM category WHERE name = '课外班'", amount);
   await page.comeBack();
   await page.hasBills(amount === null ? "🎨 游泳 课外班|填金额" : `🎨 游泳 课外班|记 ¥${amount.toLocaleString("en-US")}`);
@@ -282,9 +282,92 @@ test("a bill without an amount fills the form, and what was typed comes back", a
   await page.offers("记 🎨 课外班 游泳 ¥8,300");
   await page.submit();
   await page.recorded("8,300");
-  assert.equal(await page.amount(), "元35");
+  assert.equal(await page.amount(), "35元");
   await page.hasBills();
   assert.equal(app.count(8300), 1);
+});
+
+test("an ordinary foreign payment can settle a reminder without becoming a fixed bill", async (t) => {
+  const { app, page, gateway } = await startWithBill(t, { amount: null, baseCurrency: "USD" });
+  app.setRate("1.1");
+  await page.tapBill("填金额");
+  await page.chooseCurrency("EUR");
+  await page.type("12.80");
+  await page.offers("游泳 €12.80 ≈ $14.08");
+  await page.submit();
+  await page.listed("$14.08");
+  assert.equal(JSON.parse(gateway.sent(send)[0].body).billId, undefined);
+  await page.hasBills();
+  await page.openEntry("$14.08");
+  assert.equal(await page.isVisible("editor-bill"), false);
+  assert.deepEqual(stored(app), [["游泳", null, null]]);
+});
+
+test("a variable bill with a reused ID starts a new draft in the replacement ledger", async (t) => {
+  const { app, page } = await startWithBill(t, { amount: null });
+  await page.tapBill("填金额");
+  assert.equal(await page.mark(), "每月提醒 ✕");
+  app.replaceLedger("USD");
+  app.sql("UPDATE bill SET merchant = 'Other'");
+  await page.comeBack();
+  await page.hasBills("🎨 Other 课外班|填金额");
+  await page.tapBill("填金额");
+  await page.type("1200");
+  assert.equal(await page.button(), "记 🎨 课外班 Other $1,200.00");
+  await page.submit();
+  await page.says("已记");
+  const [{ merchant, currency, amount, original_amount }] = app.entries();
+  assert.deepEqual([merchant, currency, amount, original_amount], ["Other", "USD", 120_000, null]);
+});
+
+test("an open reminder keeps its yen when the original ledger returns before the next refresh", async (t) => {
+  const { app, page, gateway } = await startWithBill(t);
+  const [{ epoch }] = app.sql("SELECT epoch FROM ledger");
+  await page.tapBill("游泳");
+  await page.setBill("1234");
+  app.replaceLedger("USD");
+  await page.comeBack();
+  await page.shows("remaining", "$3,000.00");
+  app.sql("UPDATE ledger SET epoch = ?, base_currency = 'JPY'", epoch);
+  await page.tapReminder("保存");
+  await page.billSays("账本恢复或重建过，请先核对上次提交的内容");
+  const [request] = gateway.sent(saveBill);
+  assert.equal(request.headers["x-nest-epoch"], epoch);
+  assert.equal(JSON.parse(request.body).amount, 1234);
+  assert.deepEqual(stored(app), [["游泳", 1234, null]]);
+});
+
+test("an open reminder keeps the domestic USD limit after a ledger change", async (t) => {
+  const { app, page } = await startWithBill(t, { amount: null, baseCurrency: "USD" });
+  await page.tapBill("游泳");
+  app.replaceLedger("JPY");
+  await page.comeBack();
+  await page.shows("remaining", "¥300,000");
+  await page.setBill("100000");
+  await page.until(() => !document.getElementById("bill-submit").disabled);
+  await page.setBill("100001");
+  assert.equal(await page.isDisabled("bill-submit"), true);
+});
+
+test("a USD bill is paid in cents even after recording a euro expense", async (t) => {
+  const { app, page } = await startWithBill(t, { amount: null, baseCurrency: "USD" });
+  await page.tapBill("游泳");
+  await page.setBill("38.05");
+  await page.tapReminder("保存");
+  await page.billClosed();
+  await page.hasBills("🎨 游泳 课外班|记 $38.05");
+  assert.deepEqual(stored(app), [["游泳", 3805, null]]);
+
+  app.setRate("1.25");
+  await page.tap("#currency");
+  await page.record("2");
+  await page.shows("remaining", "$2,997.50");
+  assert.equal(await page.amount(), "€0");
+  await page.tapBill("记 $38.05");
+  await page.shows("remaining", "$2,959.45");
+  const [{ merchant, currency, amount, original_amount }] = app.entries();
+  assert.deepEqual([merchant, currency, amount, original_amount], ["游泳", "USD", 3805, null]);
+  assert.equal(await page.amount(), "€0");
 });
 
 test("a bill can be left out for a month, given an amount, and put back", async (t) => {
@@ -379,7 +462,7 @@ test("after a lost answer the same tap settles it", async (t) => {
   await page.tapBill("游泳");
   await page.setBill("12000");
   await page.tapReminder("保存");
-  await page.billSays("没有收到结果。再点一次“保存”就行，不会重复。");
+  await page.billSays("没有收到结果。请关闭此窗口，等列表更新后核对提醒，再决定是否重试。");
   gateway.heal();
   await page.tapReminder("保存");
   await page.billClosed();
@@ -427,7 +510,7 @@ test("the same amount from both within half an hour is asked about", async (t) =
   assert.equal(await page.text("checks"), "");
   app.sql("UPDATE expense SET note = '<b>晚饭</b>' WHERE amount = 480");
   await page.record("480");
-  await page.tap("#checks button", "1 笔待核对 · ¥480");
+  await page.tap("#checks button", "1 组待核对 · ¥480");
   await page.shows("compare", "B 比你早 5 分钟也记了 ¥480。两笔都已计入余额。");
   const [other, own] = await page.run(() => [...document.querySelectorAll("#compare li")].map((row) => row.textContent));
   assert.match(other, /静的店.*今天.*外食.*B.*<b>晚饭<\/b>.*¥480/);
@@ -490,7 +573,7 @@ test("a double tap on a bill without an amount does nothing in the form or to th
     await page.run((distance) => window.scrollTo(0, distance), distance);
     await page.tapBill("填金额", 120);
     assert.equal(await page.amount(), "¥0");
-    assert.equal(await page.mark(), "每月 ✕");
+    assert.equal(await page.mark(), "每月提醒 ✕");
   }
 
   assert.equal(await page.text("unsent"), "");
@@ -547,7 +630,7 @@ test("a tap records a bill in yen whatever the form holds", async (t) => {
   await page.says("已记：今天 课外班 游泳 ¥11,000");
   const [{ amount, currency }] = app.entries();
   assert.deepEqual([amount, currency], [11_000, "JPY"]);
-  assert.equal(await page.amount(), "−元300");
+  assert.equal(await page.amount(), "−300元");
 });
 
 test("leaving a bill out for a month keeps its amount and can be undone", async (t) => {
@@ -591,7 +674,7 @@ test("closing the dialog on a lost answer says so, and the bill is read again", 
 
 test("a check takes no tap at first and survives closing and another entry until the pair is stale", async (t) => {
   const { app, page, gateway } = await start(t);
-  const kQuestion = "1 笔待核对 · ¥480";
+  const kQuestion = "1 组待核对 · ¥480";
   app.record(480, { minutes: 5 });
   await page.run(() => {
     const original = window.setTimeout;
@@ -626,13 +709,13 @@ test("multiple checks are decided separately and do not take away the next recei
   app.record(480);
   app.record(790);
   await page.record("480");
-  await page.shows("checks", "1 笔待核对");
+  await page.shows("checks", "1 组待核对");
   await page.record("790");
-  await page.tap("#checks button", "2 笔待核对");
+  await page.tap("#checks button", "2 组待核对 · 第一组 ¥480");
   await page.tap("#compare button", "下一组");
   await page.shows("compare", "删掉我记的 ¥790");
   await page.tap("#compare button", "是两笔，都保留");
-  await page.shows("checks", "1 笔待核对 · ¥480");
+  await page.shows("checks", "1 组待核对 · ¥480");
   await page.record("5");
   await page.recorded("5");
   await page.tap("#checks button");
@@ -652,7 +735,7 @@ test("a back-dated pair is checked without visiting its month in either view", a
   app.record(640, { day });
   await page.setDate(day);
   await page.record("640");
-  await page.shows("checks", "1 笔待核对 · ¥640");
+  await page.shows("checks", "1 组待核对 · ¥640");
   await page.tap("#checks button");
   await page.tap("#compare-keep");
   await page.look();
@@ -664,7 +747,7 @@ test("the same amount in two spending months no longer needs a check", async (t)
   const { app, page } = await start(t);
   app.record(480);
   await page.record("480");
-  await page.shows("checks", "1 笔待核对");
+  await page.shows("checks", "1 组待核对");
   await page.look();
   app.sql("UPDATE expense SET spent_on = ?, version = version + 1 WHERE created_by = 'b@example.test'", `${app.lastMonth}-03`);
   await page.tap("#previous-month");
@@ -697,7 +780,7 @@ for (const minutes of [0, 30]) {
     app.sql("UPDATE expense SET created_at = CASE created_by WHEN 'b@example.test' THEN ? ELSE ? END",
       "2026-12-01T01:00:00Z", `2026-12-01T01:${minutes === 0 ? "00" : "30"}:00Z`);
     await held.release();
-    await page.shows("checks", "1 笔待核对 · ¥480");
+    await page.shows("checks", "1 组待核对 · ¥480");
   });
 }
 
@@ -721,7 +804,7 @@ test("the question comes also when the lists were read just before the entry was
   await lists.release();
   await gateway.idle();
   await second.release();
-  await page.shows("checks", "1 笔待核对 · ¥480");
+  await page.shows("checks", "1 组待核对 · ¥480");
 });
 
 test("the places do not change while the less used ones are open, and take no tap when they do", async (t) => {

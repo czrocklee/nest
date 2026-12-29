@@ -3,14 +3,16 @@
 
 import { $, action, askBefore, element, holdPage, listItem, makeWhat, redraw } from "./dom.js";
 import {
+  baseOf,
   classifyAbandon,
   classifyReply,
   digitsOf,
   entered,
   freezeRequest,
   isSameMerchant,
-  todayInTokyo,
-  yen,
+  money,
+  ledgerDay,
+  requestOf,
 } from "./entry.js";
 import { change, clock, draft, fillForm, isInForm, leaveDraft, readyDraft, renderDraft } from "./form.js";
 import { clearComplaint, clearNotice, clearPending, clearReceipt, dismissAction, notify, toast } from "./messages.js";
@@ -21,7 +23,6 @@ import {
   categoryOf,
   dayLabel,
   eventTitle,
-  isInYuan,
   labelFor,
   labelOf,
   nameOfCategory,
@@ -45,11 +46,9 @@ export function startSending(opened) {
   sendWaiting();
 }
 
-const volatileWarning = () => (outbox?.isVolatile ? t.storage.volatile : "");
-
 const reload = () => location.reload();
 const reloadAction = () => action(t.reload, reload);
-const hasOnlyCopy = () => outbox?.isVolatile && (waiting.length > 0 || page.isBusy);
+export const hasOnlyCopy = () => outbox?.isVolatile && (waiting.length > 0 || page.isBusy);
 const inQueue = (entry) => waiting.find((held) => isSame(held, entry));
 
 export function memberChanged(entry) {
@@ -70,8 +69,8 @@ export function memberChanged(entry) {
 export const signIn = () => (outbox?.isVolatile ? window.open("/", "_blank") : reload());
 
 export function showSignedOut() {
-  const { length } = waiting.filter(({ review }) => review === undefined);
-  notify(t.session.signedOut(length, volatileWarning()), {
+  const count = outbox?.isVolatile ? waiting.length : waiting.filter(({ review }) => review === undefined).length;
+  notify(t.session.signedOut(count, outbox?.isVolatile), {
     isProblem: true,
     actions: [action(t.session.signIn, signIn), dismissAction()],
   });
@@ -146,8 +145,14 @@ export async function settling(step) {
 // The one way to record an entry. It is done for the member once the device has
 // it; sending goes on by itself. Returns null when it was not kept, and says why.
 export async function keep(content, { canAdd, onBlocked } = {}) {
-  const context = { member: page.me.email, epoch: page.ledger.epoch, requestId: crypto.randomUUID() };
-  const entry = { ...freezeRequest(content, context), categoryName: nameOfCategory(content.categoryId) };
+  const { epoch, startMonth, timeZone } = page.ledger;
+  const context = { member: page.me.email, epoch, requestId: crypto.randomUUID() };
+  const entry = {
+    ...freezeRequest(content, context),
+    startMonth,
+    timeZone,
+    categoryName: nameOfCategory(content.categoryId),
+  };
   let kept;
 
   try {
@@ -230,7 +235,7 @@ function showAsWaiting(entry) {
 
   // Firefox asks the member, so request persistence only when an entry actually waits.
   navigator.storage?.persist?.().catch(() => {});
-  notify(t.entry.kept(labelOf(entry), volatileWarning()), {
+  notify(t.entry.kept(labelOf(entry), outbox.isVolatile), {
     pending: entry,
     isProblem: outbox.isVolatile,
     actions: outbox.isVolatile ? [dismissAction()] : [],
@@ -357,7 +362,7 @@ async function sendRound() {
       break; // what became of it is asked again after loading
     }
 
-    const outcome = classifyReply(reply, entry.requestId);
+    const outcome = classifyReply(reply, entry.requestId, baseOf(entry));
 
     if (outcome === "unknown" || outcome === "unwritten") {
       showAsWaiting(entry);
@@ -425,7 +430,10 @@ async function confirm(entry, stored, { isFirst, round }) {
     return;
   }
   // The page may have learnt of a later version meanwhile, or learn of one now.
-  const expense = app.editor.observe(stored, entry);
+  const { member, epoch, startMonth, timeZone } = entry;
+  const baseCurrency = baseOf(entry);
+  const context = { member, epoch, baseCurrency, startMonth, timeZone };
+  const expense = app.editor.observe(stored, context);
 
   if (!isTaken) {
     if (round.fromAbandon) {
@@ -438,7 +446,6 @@ async function confirm(entry, stored, { isFirst, round }) {
     return;
   }
 
-  const label = `${labelOf(entry)}${isInYuan(expense) ? t.aside(yen(expense.amount)) : ""}`;
   const { deletedAt, modified } = expense;
   if (page.ledger?.epoch === entry.epoch) {
     if (deletedAt === null) {
@@ -451,7 +458,7 @@ async function confirm(entry, stored, { isFirst, round }) {
   // Stays until it is read, whatever is recorded meanwhile.
   if (deletedAt !== null || modified) {
     clearPending(entry);
-    const text = t.entry[deletedAt !== null ? "deletedSince" : "changedSince"](label);
+    const text = t.entry[deletedAt !== null ? "deletedSince" : "changedSince"](labelOf(entry));
     const item = toast(text, true, [], () => item.remove());
     return;
   }
@@ -468,12 +475,12 @@ async function confirm(entry, stored, { isFirst, round }) {
     return;
   }
 
-  const context = { member: entry.member, epoch: entry.epoch };
-  const receipt = { id: expense.id, epoch: entry.epoch };
+  const receipt = { id: expense.id, epoch };
   const undo = action(t.undo, () => {
     clearReceipt(receipt);
     app.editor.remove(expense, context);
   });
+  const label = labelOf(entry) + (expense.originalAmount === null ? "" : t.aside(money(expense.amount, baseCurrency)));
   const seconds = isFirst ? sampleOf(entry)?.seconds : undefined;
   const time = seconds ? ` · ${t.seconds(seconds.toFixed(2))}` : "";
   notify(`${t.entry[isFirst ? "recorded" : "synced"](label)}${time}`, {
@@ -518,7 +525,7 @@ function present(entry, reason) {
   } else if (kind === "abandoned") {
     text = t.waiting.abandoned(label);
   } else if (kind === "conflict") {
-    const describe = () => labelFor(expense, nameOrId(expense.categoryId), amountsOf(expense));
+    const describe = () => labelFor(expense, nameOrId(expense.categoryId), amountsOf(expense, baseOf(entry)), entry);
     text =
       expense === null
         ? t.waiting.abandonedByOther(label)
@@ -528,7 +535,7 @@ function present(entry, reason) {
   const correct = action(kind === "restored" ? t.waiting.recordAgain : t.waiting.correct, () => giveUp(entry, edit));
   correct.id = "correct-waiting";
   correct.hidden = page.ledger?.status !== "active";
-  notify(t.join(reason, text, volatileWarning()), {
+  notify(t.join(reason, text, outbox.isVolatile && t.storage.volatile), {
     isProblem: true,
     actions: [
       ...(kind === undefined ? [action(t.waiting.send, () => sendNow(entry))] : []),
@@ -559,7 +566,7 @@ async function abandon(entry) {
     return false;
   }
 
-  const outcome = classifyAbandon(reply, JSON.parse(entry.body));
+  const outcome = classifyAbandon(reply, requestOf(entry), baseOf(entry));
   if (outcome === "abandoned") {
     return true;
   }
@@ -633,13 +640,12 @@ async function edit(entry, abandoned) {
     return true; // the entry stays in the list until the ledger is ready
   }
 
-  const request = JSON.parse(entry.body);
-  const { amount, categoryId, merchant = "", spentOn } = request;
-  const isYuan = isInYuan(request);
+  const request = requestOf(entry);
+  const { amount, categoryId, currency, merchant = "", spentOn } = request;
   const sample = sampleOf(entry) ?? null;
   fillForm(t.form.corrected, {
-    digits: digitsOf(amount, isYuan),
-    isYuan,
+    digits: digitsOf(amount, currency),
+    currency,
     isRefund: amount < 0,
     merchant,
     categoryId,
@@ -681,13 +687,13 @@ function cancelDraft() {
 // sent to this ledger belong in its daily list, separate from booked sums.
 export function renderWaiting() {
   const shown = waiting.filter((entry) => !fresh.has(entry.requestId) && !isInForm(entry)).map((entry) => {
-    const request = JSON.parse(entry.body);
+    const request = requestOf(entry);
     const event = entry.epoch === page.ledger?.epoch ? eventTitle(request.eventId) : undefined;
     return { entry, request, event };
   });
   const stopped = shown.filter(({ entry }) => entry.review !== undefined).length;
   $("unsent").textContent = stopped ? t.waiting.stoppedCount(stopped) : shown.length ? t.waiting.count(shown.length) : "";
-  redraw("waiting", [shown, page.categories, page.ledger?.epoch, todayInTokyo()], () =>
+  redraw("waiting", [shown, page.categories, page.ledger?.epoch, ledgerDay()], () =>
     shown.length ? [element("li", "day", t.waiting.title), ...shown.map((row) => makeWaiting(row))] : [],
   );
   app.renderBills();
@@ -696,14 +702,14 @@ export function renderWaiting() {
 
 export function makeWaiting({ entry, request, event }, inDay = false) {
   const { spentOn, merchant, categoryId } = request;
-  const status = entry.review === undefined ? dayLabel(spentOn) : t.waiting.stopped;
+  const status = entry.review === undefined ? dayLabel(spentOn, entry) : t.waiting.stopped;
   const icon = categoryOf(categoryId)?.icon ?? "";
   const item = action("", () => present(entry));
   item.className = "item pending";
   item.append(
     makeWhat(icon, merchant ?? entry.categoryName, merchant && entry.categoryName, event),
     element("span", "who warn", inDay ? t.waiting.title : status),
-    element("span", "yen", entered(request)),
+    element("span", "money", entered(request)),
   );
   return listItem(item);
 }

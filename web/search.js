@@ -2,9 +2,9 @@
 
 import { $ } from "./dom.js";
 import { datedList, editor, groupDays } from "./entries.js";
-import { yen } from "./entry.js";
+import { money } from "./entry.js";
 import { findMemories } from "./memories.js";
-import { nameOfAnyDay, page, read, SignedOut } from "./page.js";
+import { nameOfAnyDay, page, read, refreshIfReplaced, SignedOut } from "./page.js";
 import { showSignedOut } from "./sending.js";
 import { t } from "./text.js";
 import { back, showView } from "./views.js";
@@ -20,7 +20,7 @@ const drawFound = datedList("found", nameOfAnyDay);
 
 function show(status, expenses = [], context = null) {
   const hits = findMemories(status ? $("search-text").value.trim() : "");
-  $("search-status").textContent = hits && status === t.search.nothing ? "" : status;
+  $("search-status").textContent = hits && status === t.search.nothing ? "" : status || t.search.hint;
   drawFound(groupDays(expenses, []), context);
 }
 
@@ -30,7 +30,7 @@ export function resetSearch() {
   show($("search-text").value.trim() ? t.search.searching : "");
 }
 
-export async function search() {
+export async function search({ isAgain = false } = {}) {
   clearTimeout(pause);
   const ticket = ++latest;
   const words = $("search-text").value.trim().replace(/\s+/g, " ");
@@ -47,7 +47,7 @@ export async function search() {
   const context = { member: page.me.email, epoch: page.ledger.epoch };
 
   try {
-    const { count, amount, expenses } = await read(`/api/search?q=${encodeURIComponent(words)}`);
+    const { count, amount, expenses } = await read(`/api/search?q=${encodeURIComponent(words)}`, context.epoch);
 
     if (ticket !== latest) {
       return;
@@ -58,14 +58,15 @@ export async function search() {
       count === 0
         ? t.search.nothing
         : count > expenses.length
-          ? t.search.foundMore(count, yen(amount), expenses.length)
-          : t.search.found(count, yen(amount));
+          ? t.search.foundMore(count, money(amount), expenses.length)
+          : t.search.found(count, money(amount));
     show(text, expenses, context);
   } catch (error) {
     if (ticket !== latest) {
       return;
     }
 
+    if (refreshIfReplaced(error, isAgain)) return;
     show(t.search.failed);
 
     if (error instanceof SignedOut) {

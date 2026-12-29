@@ -49,7 +49,7 @@ test("a change shows its effect before it is saved, and can be deleted again", a
   await page.tapBudget("看看影响");
   await page.shows(
     "budget-preview",
-    `${name(app.lastMonth)}起，每月预算+¥20,000；截至${name(app.thisMonth)}的结余+¥40,000`,
+    `${name(app.lastMonth)}起，每月预算变化：+¥20,000；截至${name(app.thisMonth)}的余额变化：+¥40,000`,
   );
   assert.deepEqual(stored(app), [`${app.startMonth} 100000`]);
   await page.tapBudget("确认改为 ¥120,000");
@@ -59,13 +59,75 @@ test("a change shows its effect before it is saved, and can be deleted again", a
 
   await page.tap("#budget-changes button", `${name(app.lastMonth)}起`);
   await page.tapBudget("删除");
-  await page.shows("budget-preview", "每月预算−¥20,000");
+  await page.shows("budget-preview", "每月预算变化：−¥20,000");
   await page.tapBudget("确认删除");
   await page.budgetSays("已删除");
   assert.deepEqual(stored(app), [`${app.startMonth} 100000`]);
   await page.shows("remaining", balance);
   await page.tapBudget("关闭");
   assert.equal(audits(app), 2);
+});
+
+test("a USD budget preview carries cents into each affected month", async (t) => {
+  const { app, page } = await start(t, { baseCurrency: "USD" });
+  await previewChange(page, app.lastMonth, "1,012.34");
+  await page.shows("budget-preview", `每月预算变化：+$12.34；截至${name(app.thisMonth)}的余额变化：+$24.68`);
+  await page.tapBudget("确认改为 $1,012.34");
+  await page.budgetSays("已保存");
+  assert.deepEqual(stored(app), [`${app.startMonth} 100000`, `${app.lastMonth} 101234`]);
+  await page.shows("remaining", "$3,024.68");
+});
+
+test("a budget dialog never loads amounts from a replacement ledger", async (t) => {
+  const { app, page } = await start(t);
+  await page.look();
+  app.replaceLedger("USD");
+  await page.tap("#show-budget");
+  await page.budgetSays("账本恢复或重建过");
+  assert.deepEqual(await page.budgetList(), []);
+  assert.ok(await page.isDisabled("budget-submit"));
+  await page.tapBudget("关闭");
+  await page.shows("remaining", "$3,000.00");
+});
+
+test("a delayed budget list fills the field in the currency it was read in", async (t) => {
+  const { app, page, gateway } = await start(t, { baseCurrency: "USD" });
+  const held = gateway.hold(get("/api/budget-changes"), { at: "answer" });
+  await page.look();
+  await page.tap("#show-budget");
+  await held.arrived;
+  app.replaceLedger("JPY");
+  await page.comeBack();
+  await page.shows("remaining", "¥300,000");
+  await held.release();
+  await page.tap("#budget-changes button", `${name(app.startMonth)}起`);
+  assert.deepEqual(await page.budgetList(), [`${name(app.startMonth)}起|我|$1,000.00`]);
+  assert.equal(await page.value("budget-amount"), "1,000");
+  assert.ok(await page.isDisabled("budget-submit"));
+});
+
+test("an open budget keeps its yen when the original ledger returns before the next refresh", async (t) => {
+  const { app, page, gateway } = await start(t);
+  const [{ epoch }] = app.sql("SELECT epoch FROM ledger");
+  await page.openBudget();
+  await page.setBudget(app.lastMonth, "1234");
+  app.replaceLedger("USD");
+  await page.comeBack();
+  await page.shows("remaining", "$3,000.00");
+  app.sql("UPDATE ledger SET epoch = ?, base_currency = 'JPY'", epoch);
+  await gateway.asks(preview, () => page.tapBudget("看看影响"));
+  const [request] = gateway.sent(preview);
+  assert.equal(request.headers["x-nest-epoch"], epoch);
+  assert.equal(JSON.parse(request.body).amount, 1234);
+  await page.shows("budget-preview", `每月预算变化：−¥98,766；截至${name(app.thisMonth)}的余额变化：−¥197,532`);
+  const held = gateway.hold(saveBudget, { at: "answer" });
+  await page.tapBudget("确认改为 ¥1,234");
+  await held.arrived;
+  await page.forceClose("budget");
+  await held.release();
+  await page.toastSays(`账本恢复或重建过：${name(app.lastMonth)}起每月 ¥1,234。请在月览里点“改预算”核对`);
+  assert.equal(JSON.parse(gateway.sent(saveBudget)[0].body).amount, 1234);
+  assert.deepEqual(stored(app), [`${app.startMonth} 100000`, `${app.lastMonth} 1234`]);
 });
 
 test("a double tap on the preview saves nothing, and typing takes the preview back", async (t) => {
@@ -184,7 +246,7 @@ test("previewing and confirming the old budget stops a lost change that arrives 
   const { app, page, gateway } = await start(t);
   const late = await revertLateChange(app, page, gateway);
   await gateway.asks(preview, () => page.tapBudget("看看影响"));
-  await page.shows("budget-preview", `每月预算不变；截至${name(app.thisMonth)}的结余不变`);
+  await page.shows("budget-preview", `每月预算变化：不变；截至${name(app.thisMonth)}的余额变化：不变`);
   assert.equal(gateway.sent(saveBudget).length, 1);
   await page.tapBudget("确认改为 ¥100,000");
   await page.budgetSays("已保存");
@@ -299,7 +361,7 @@ test("an expired login is renewed from the dialog", async (t) => {
   await page.shows("budget-preview", "+¥50,000");
   gateway.signOut();
   await page.tapBudget("确认改为");
-  await page.budgetSays("登录已过期，没有保存");
+  await page.budgetSays("登录已过期，没有保存。请先记下未保存的内容，再重新登录");
   gateway.heal();
   await loadsAgain(page, gateway, () => page.tapBudget("重新登录"));
   await page.openBudget();

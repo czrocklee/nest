@@ -26,12 +26,31 @@ test("without storage the page asks first, warns, and still retries safely", asy
   await page.unlocked();
   gateway.loseAnswer(send);
   await page.record("81");
-  await page.says("关掉这一页会丢失");
+  await page.says("关闭或刷新就会丢失");
+  assert.doesNotMatch(await page.notice(), /留在这台设备/);
   await page.waits(1);
   gateway.heal();
   await page.reconnect();
   await page.says("已补上");
   assert.equal(app.count(81), 1);
+});
+
+test("switching languages cannot reload the only copy of a pending entry", async (t) => {
+  const { app, page, gateway } = await startWithoutStorage(t);
+  await page.choose("仍然继续");
+  await page.unlocked();
+  gateway.lose(send);
+  await page.record("63");
+  await page.waits(1);
+  await page.tap("#show-menu");
+  await page.tap("#languages button", "English");
+  await page.shows("decision-title", "请先处理待同步的账目");
+  await page.tap("#proceed", "知道了");
+  await page.waits(1);
+  gateway.heal();
+  await page.reconnect();
+  await page.says("已补上");
+  assert.equal(app.count(63), 1);
 });
 
 test("without storage signing in happens in another tab, and leaving asks while an entry waits", async (t) => {
@@ -43,7 +62,7 @@ test("without storage signing in happens in another tab, and leaving asks while 
   });
   gateway.signOut();
   await page.record("82");
-  await page.says("登录已过期");
+  await page.says("登录已过期。1 笔账只保存在这一页。请在新标签页登录，不要关闭或刷新这一页");
   gateway.heal();
   await gateway.asks(get("/"), () => page.choose("去登录"));
   await page.until(() => document.hidden);
@@ -77,7 +96,7 @@ test("a change of member during a drop never reloads the only copy of the outbox
   await page.openWaiting("¥11");
   gateway.member = "b";
   await page.choose("不要了");
-  await page.says("2 笔账只保存在这一页");
+  await page.says("2 笔账只保存在这一页。请在新标签页登录原账号，不要关闭或刷新这一页");
   assert.equal(app.entries().length, 0);
   page.staysWhenAsked = true;
   await page.run(() => void setTimeout(() => location.reload()));

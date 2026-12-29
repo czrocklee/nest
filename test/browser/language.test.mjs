@@ -71,7 +71,7 @@ test("a device in English gets all of the page in English, and it fits a small p
   await page.type("860");
   await page.pick("Kind 3");
   await page.submit();
-  await page.tap("#checks button", "Check 1 entry · ¥860");
+  await page.tap("#checks button", "Check 1 pair · ¥860");
   await page.shows("compare", "B recorded ¥860 4 min before you. Both count towards the balance.");
   await page.shows("compare", "Saizeriya");
   await check(page, "the same amount twice");
@@ -110,6 +110,8 @@ test("a device in English gets all of the page in English, and it fits a small p
   await page.tap("#spending .part");
   await check(page, "the entries of a merchant");
   await page.openSearch();
+  await page.shows("search-status", "entry notes, monthly notes and events");
+  await check(page, "the empty search");
   await page.searchFor("nowhere");
   await page.shows("search-status", "Nothing found");
   await check(page, "a search without a result");
@@ -133,6 +135,8 @@ test("a device in English gets all of the page in English, and it fits a small p
   });
   await page.tap("#budget-submit");
   await page.until(() => document.getElementById("budget-submit").textContent === "Change to ¥120,000");
+  await page.shows("budget-preview", "monthly budget change: +¥20,000");
+  await page.shows("budget-preview", "Balance change as of");
   await check(page, "the budget");
   await page.tap("#budget-close");
   await check(page, "discarding a budget preview");
@@ -147,7 +151,7 @@ test("a device in English gets all of the page in English, and it fits a small p
   gateway.refuse(send, 400, "invalid_input");
   await page.record("77", "Kind 2");
   await page.says(
-    "Not recorded: Today Kind 2 ¥77. The server does not take it like this; check the amount, date and category",
+    "Not recorded: Today Kind 2 ¥77. The server didn’t accept this entry. Check the amount, date and category",
   );
   await check(page, "a refused entry");
   await page.choose("Leave it");
@@ -156,6 +160,7 @@ test("a device in English gets all of the page in English, and it fits a small p
   await page.record("78", "Kind 2");
   await page.until(() => document.getElementById("unsent").textContent === "1 not recorded");
   await page.openWaiting("¥78");
+  await page.says("Nest will retry while the page is open without recording it twice");
   await check(page, "a waiting entry");
 });
 
@@ -165,9 +170,28 @@ test("the first question is in English too", async (t) => {
   await page.until(() => isShown(document.getElementById("setup")));
   await check(page, "the setup");
   await page.chooseStart(shiftMonth(app.thisMonth, 1));
-  await page.setFirstBudget("300000");
-  assert.match(await page.text("setup-submit"), /^Start [A-Z][a-z]{2} \d{4}, ¥300,000 a month$/);
+  await page.chooseBase("GBP");
+  await page.setFirstBudget("1500.75");
+  assert.match(await page.text("setup-submit"), /^Start [A-Z][a-z]{2} \d{4}, £1,500\.75 a month$/);
   await check(page, "the setup of a later month");
+});
+
+test("switching languages warns before discarding a draft and can be cancelled", async (t) => {
+  const { page } = await startIn(t, ["en"]);
+  await page.resize(320, 640);
+  await page.type("840");
+  await page.tap("#show-menu");
+  await page.tap("#languages button", "中文");
+  await page.shows("decision-title", "You’ll lose unfinished entries");
+  assert.deepEqual(await findClipped(page), []);
+  await page.tap("#decline", "Keep editing");
+  await page.pressEscape();
+  assert.equal(await page.amount(), "¥840");
+  await page.tap("#show-menu");
+  await page.tap("#languages button", "中文");
+  await page.tap("#proceed", "中文");
+  await page.until(() => document.documentElement.lang === "zh-CN" && !document.getElementById("entry").disabled);
+  assert.equal(await page.amount(), "¥0");
 });
 
 test("the language can be changed on the device, and stays", async (t) => {

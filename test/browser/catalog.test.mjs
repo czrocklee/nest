@@ -274,6 +274,22 @@ test("the same change by both members needs no second one", async (t) => {
   await page.catalogSays("这个分类刚被改过，现在是“🛒 超 市”，和你写的一样");
 });
 
+test("the category editor never offers a replacement ledger's rows under the old epoch", async (t) => {
+  const { app, page } = await start(t);
+  app.replaceLedger();
+  app.sql("UPDATE category SET name = '咖啡馆' WHERE id = 1");
+  await page.tap("#categories button:last-child");
+  await page.tap("#categories button", "管理分类");
+  await page.catalogSays("账本恢复或重建过，请核对分类");
+  assert.equal(await page.text("catalog-list"), "");
+  assert.ok(await page.isDisabled("catalog-submit"));
+  await page.tapCatalog("关闭");
+  await page.shows("categories", "咖啡馆");
+  await page.openCatalog();
+  await page.tapCatalog("咖啡馆");
+  assert.equal(await page.value("catalog-name"), "咖啡馆");
+});
+
 test("a restored ledger takes no category, and that is told", async (t) => {
   const { app, page } = await start(t);
   await page.openCatalog();
@@ -364,19 +380,19 @@ test("the merchants can be swiped to the oldest, and start from the latest again
 
 test("a merchant can belong to several categories", async (t) => {
   const { page } = await start(t);
-  await page.setMerchant("JR");
+  await page.setMerchant("Rail");
   await page.make("1", "交通");
-  await page.setMerchant("JR");
+  await page.setMerchant("Rail");
   await page.make("2", "旅行");
   await page.pick("交通");
-  assert.equal(await recent(page), "JR");
-  await page.pickRecent("JR");
+  assert.equal(await recent(page), "Rail");
+  await page.pickRecent("Rail");
   await page.pick("旅行"); // known there too, so it stays
   await page.type("3");
-  await page.offers("旅行 JR ¥3");
+  await page.offers("旅行 Rail ¥3");
   await page.submit();
   await page.recorded("3");
-  assert.match(await page.notice(), /旅行 JR/);
+  assert.match(await page.notice(), /旅行 Rail/);
 });
 
 test("typing a merchant offers those that start like it, the category's own first", async (t) => {
@@ -546,7 +562,7 @@ test("the panel has twelve places, the most used first and the rest behind the l
   assert.equal((await offered(page)).join(), "人情,超市日用,便利店,外食,交通,学校,课外班,孩子,医疗,水电网话,订阅,更多");
 
   await page.tap("#categories button", "更多");
-  assert.equal((await offered(page)).join(), "衣物,家电家具,玩乐,旅行,保险,故乡纳税,零用现金,其他,管理分类,返回");
+  assert.equal((await offered(page)).join(), "衣物,家电家具,玩乐,旅行,保险,税费,零用现金,其他,管理分类,返回");
   assert.equal(await top(), before);
   await page.tap("#categories button", "返回", 150); // back only once
   assert.equal((await offered(page)).length, 12);
@@ -555,14 +571,14 @@ test("the panel has twelve places, the most used first and the rest behind the l
   // One of the rest shows in the last place, which still leads to them.
   await page.type("5");
   await page.tap("#categories button", "更多");
-  await page.tap("#categories button", "故乡纳税", 200); // 超市日用 or so stands there then
-  await page.offers("故乡纳税 ¥5");
-  assert.equal((await offered(page)).at(-1), "故乡纳税");
+  await page.tap("#categories button", "税费", 200); // 超市日用 or so stands there then
+  await page.offers("税费 ¥5");
+  assert.equal((await offered(page)).at(-1), "税费");
   assert.equal(
     await page.run(() => document.querySelector("#categories [aria-pressed=true]").textContent),
-    "🏡故乡纳税",
+    "🏡税费",
   );
-  await page.tap("#categories button", "故乡纳税");
+  await page.tap("#categories button", "税费");
   await page.tap("#categories button", "其他");
   await page.offers("其他 ¥5");
   await page.submit();

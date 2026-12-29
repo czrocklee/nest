@@ -15,7 +15,6 @@
 #include <SQLiteCpp/Transaction.h>
 #include <SQLiteCpp/VariadicBind.h>
 
-#include <cstdlib>
 #include <format>
 #include <utility>
 #include <variant>
@@ -47,13 +46,8 @@ namespace nest
     };
 
     constexpr auto kSelectExpense =
-      "SELECT id, request_id, amount, original_amount, rate_micro, rate_date, category_id, merchant, note, spent_on, "
-      "version, created_by, created_at, deleted_at, event_id";
-
-    constexpr std::string_view currencyName(Currency const currency) noexcept
-    {
-      return currency == Currency::Cny ? "CNY" : "JPY";
-    }
+      "SELECT id, request_id, amount, currency, original_amount, rate_micro, rate_date, category_id, merchant, note, "
+      "spent_on, version, created_by, created_at, deleted_at, event_id";
 
     // Bind the same values to SQLite that the audit log records.
     ExpenseRecord recordOf(Expense const& expense)
@@ -61,7 +55,7 @@ namespace nest
       auto const& optConversion = expense.optConversion;
       return {.requestId = expense.requestId,
               .amount = expense.amount,
-              .currency = std::string{currencyName(optConversion ? Currency::Cny : Currency::Jpy)},
+              .currency = std::string{currencyName(expense.currency)},
               .originalAmount = optConversion.transform([](Conversion const& it) { return it.originalAmount; }),
               .rateMicro = optConversion.transform([](Conversion const& it) { return it.rate.micro; }),
               .rateDate = optConversion.transform([](Conversion const& it) { return formatDate(it.rate.date); }),
@@ -150,19 +144,20 @@ namespace nest
         .id = query.getColumn(0).getInt64(),
         .requestId = query.getColumn(1).getString(),
         .amount = query.getColumn(2).getInt64(),
-        .optConversion = query.getColumn(3).isNull()
+        .currency = parseCurrency(query.getColumn(3).getString()).value(),
+        .optConversion = query.getColumn(4).isNull()
                            ? std::nullopt
-                           : std::optional{Conversion{.originalAmount = query.getColumn(3).getInt64(),
-                                                      .rate = readRate(query.getColumn(4), query.getColumn(5))}},
-        .categoryId = query.getColumn(6).getInt64(),
-        .optMerchant = detail::optionalText(query.getColumn(7)),
-        .note = query.getColumn(8).getString(),
-        .spentOn = query.getColumn(9).getString(),
-        .version = query.getColumn(10).getInt64(),
-        .createdBy = query.getColumn(11).getString(),
-        .createdAt = query.getColumn(12).getString(),
-        .optDeletedAt = detail::optionalText(query.getColumn(13)),
-        .optEventId = detail::optionalText(query.getColumn(14)),
+                           : std::optional{Conversion{.originalAmount = query.getColumn(4).getInt64(),
+                                                      .rate = readRate(query.getColumn(5), query.getColumn(6))}},
+        .categoryId = query.getColumn(7).getInt64(),
+        .optMerchant = detail::optionalText(query.getColumn(8)),
+        .note = query.getColumn(9).getString(),
+        .spentOn = query.getColumn(10).getString(),
+        .version = query.getColumn(11).getInt64(),
+        .createdBy = query.getColumn(12).getString(),
+        .createdAt = query.getColumn(13).getString(),
+        .optDeletedAt = detail::optionalText(query.getColumn(14)),
+        .optEventId = detail::optionalText(query.getColumn(15)),
       };
     }
 
@@ -211,17 +206,23 @@ namespace nest
 
     bool keepsRate(Expense const& before, ExpenseUpdate const& update)
     {
-      return before.optConversion && update.currency == Currency::Cny &&
+      return before.optConversion && update.currency == before.currency &&
              update.amount == before.optConversion->originalAmount && formatDate(update.spentOn) == before.spentOn;
     }
 
-    // Sets what an entry comes to in yen, and how.
     Result<> price(Expense& expense,
-                   Currency const currency,
+                   CurrencyPair const pair,
                    std::int64_t const amount,
                    std::optional<ExchangeRate> const& optRate)
     {
-      if (currency == Currency::Jpy)
+      auto const limit = maxEnteredAmount(pair.from, pair.to);
+      if (amount == 0 || amount < -limit || amount > limit)
+      {
+        return makeError(Error::Code::InvalidInput, "amount is outside the allowed range");
+      }
+
+      expense.currency = pair.from;
+      if (pair.from == pair.to)
       {
         expense.amount = amount;
         expense.optConversion.reset();
@@ -233,12 +234,12 @@ namespace nest
         return makeError(Error::Code::Unavailable, "no exchange rate is available");
       }
 
-      expense.amount = toYen(amount, *optRate);
+      expense.amount = convertAmount(amount, *optRate, pair);
       expense.optConversion = Conversion{.originalAmount = amount, .rate = *optRate};
 
-      if (std::abs(expense.amount) > kMaxExpenseAmount)
+      if (expense.amount < -kMaxExpenseAmount || expense.amount > kMaxExpenseAmount)
       {
-        return makeError(Error::Code::InvalidInput, std::format("amount comes to more than {} yen", kMaxExpenseAmount));
+        return makeError(Error::Code::InvalidInput, "converted amount is outside the allowed range");
       }
 
       return {};
@@ -333,7 +334,7 @@ namespace nest
         }
 
         auto const optRate = keepsRate(expense, fields) ? expense.optConversion->rate : replacement->optRate;
-        if (auto const res = price(expense, fields.currency, fields.amount, optRate); !res)
+        if (auto const res = price(expense, {fields.currency, stateRes->baseCurrency}, fields.amount, optRate); !res)
         {
           return std::unexpected(res.error());
         }
@@ -430,6 +431,11 @@ namespace nest
       // after replay and in the same transaction as the payment.
       if (draft.optBillId)
       {
+        if (draft.currency != stateRes->baseCurrency)
+        {
+          return makeError(Error::Code::InvalidInput, "bill payments must use the ledger currency");
+        }
+
         auto const month = draft.spentOn.year() / draft.spentOn.month();
         auto const billRes = BillStore{_connection}.find(*draft.optBillId, month);
         if (!billRes)
@@ -455,7 +461,7 @@ namespace nest
                              .createdAt = formatTimestamp(writer.at),
                              .optEventId = draft.optEventId};
 
-      if (auto const res = price(expense, draft.currency, draft.amount, optRate); !res)
+      if (auto const res = price(expense, {draft.currency, stateRes->baseCurrency}, draft.amount, optRate); !res)
       {
         return std::unexpected(res.error());
       }
@@ -657,14 +663,20 @@ namespace nest
     return find(id).transform([&](auto const& optBefore) { return optBefore && !keepsRate(*optBefore, update); });
   }
 
-  Result<std::optional<ExchangeRate>> ExpenseStore::findRate(std::chrono::year_month_day const day) const
+  Result<std::optional<ExchangeRate>> ExpenseStore::findRate(CurrencyPair const pair,
+                                                             std::chrono::year_month_day const day) const
   {
     try
     {
       auto query = SQLite::Statement{_connection,
-                                     "SELECT rate_micro, rate_date FROM expense WHERE rate_date BETWEEN ? AND ? "
-                                     "ORDER BY rate_date DESC, updated_at DESC LIMIT 1"};
-      SQLite::bind(query, formatDate(std::chrono::sys_days{day} - kMaxRateAge), formatDate(day));
+                                     "SELECT rate_micro, rate_date FROM expense WHERE currency = ? "
+                                     "AND (SELECT base_currency FROM ledger WHERE id = 1) = ? "
+                                     "AND rate_date BETWEEN ? AND ? ORDER BY rate_date DESC, updated_at DESC LIMIT 1"};
+      SQLite::bind(query,
+                   std::string{currencyName(pair.from)},
+                   std::string{currencyName(pair.to)},
+                   formatDate(std::chrono::sys_days{day} - kMaxRateAge),
+                   formatDate(day));
       return query.executeStep() ? std::optional{readRate(query.getColumn(0), query.getColumn(1))} : std::nullopt;
     }
     catch (SQLite::Exception const& exception)
@@ -673,17 +685,18 @@ namespace nest
     }
   }
 
-  Result<std::vector<Expense>> ExpenseStore::list(std::chrono::year_month const month,
-                                                  std::chrono::year_month const currentMonth,
-                                                  bool const includeDeleted) const
+  Result<LedgerList<Expense>> ExpenseStore::list(std::chrono::year_month const month,
+                                                 std::chrono::year_month const currentMonth,
+                                                 bool const includeDeleted) const
   {
     try
     {
       auto const snapshot = SQLite::Transaction{_connection, SQLite::TransactionBehavior::DEFERRED};
 
-      if (auto const res = detail::checkLedgerMonth(_connection, month, currentMonth); !res)
+      auto const epochRes = detail::epochForMonth(_connection, month, currentMonth);
+      if (!epochRes)
       {
-        return std::unexpected(res.error());
+        return std::unexpected(epochRes.error());
       }
 
       // The usual list must say "deleted_at IS NULL" itself to be served by the
@@ -693,7 +706,7 @@ namespace nest
                                        (includeDeleted ? "" : "deleted_at IS NULL AND ") +
                                        "spent_on BETWEEN ?1 || '-01' AND ?1 || '-31' ORDER BY spent_on DESC, id DESC"};
       query.bind(1, formatMonth(month));
-      return readExpenses(query);
+      return LedgerList<Expense>{.optEpoch = *epochRes, .rows = readExpenses(query)};
     }
     catch (SQLite::Exception const& exception)
     {
@@ -701,13 +714,14 @@ namespace nest
     }
   }
 
-  Result<std::vector<Expense>> ExpenseStore::listEvent(std::string const& eventId,
-                                                       std::chrono::year_month const currentMonth) const
+  Result<LedgerList<Expense>> ExpenseStore::listEvent(std::string const& eventId,
+                                                      std::chrono::year_month const currentMonth) const
   {
     try
     {
       auto const snapshot = SQLite::Transaction{_connection, SQLite::TransactionBehavior::DEFERRED};
-      if (auto const res = LedgerStore{_connection}.read(currentMonth).and_then(requireStarted); !res)
+      auto const stateRes = LedgerStore{_connection}.read(currentMonth);
+      if (auto const res = stateRes.and_then(requireStarted); !res)
       {
         return std::unexpected(res.error());
       }
@@ -721,7 +735,7 @@ namespace nest
                           std::string{kSelectExpense} +
                             " FROM expense WHERE event_id = ? AND deleted_at IS NULL ORDER BY spent_on DESC, id DESC"};
       query.bind(1, eventId);
-      return readExpenses(query);
+      return LedgerList<Expense>{.optEpoch = stateRes->optEpoch, .rows = readExpenses(query)};
     }
     catch (SQLite::Exception const& exception)
     {
@@ -736,7 +750,8 @@ namespace nest
     {
       auto const snapshot = SQLite::Transaction{_connection, SQLite::TransactionBehavior::DEFERRED};
 
-      if (auto const res = LedgerStore{_connection}.read(currentMonth).and_then(requireStarted); !res)
+      auto const stateRes = LedgerStore{_connection}.read(currentMonth);
+      if (auto const res = stateRes.and_then(requireStarted); !res)
       {
         return std::unexpected(res.error());
       }
@@ -757,7 +772,7 @@ namespace nest
         query.bind(++index, patternOf(word));
       }
 
-      auto found = FoundExpenses{};
+      auto found = FoundExpenses{.epoch = *stateRes->optEpoch};
 
       while (query.executeStep())
       {

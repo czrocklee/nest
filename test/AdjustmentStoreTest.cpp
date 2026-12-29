@@ -87,12 +87,15 @@ TEST_CASE("AdjustmentStore - each version is changed once, with an audit record"
   REQUIRE(updatedRes.has_value());
   CHECK(updatedRes->version == 2);
   CHECK(updatedRes->content == content(-700, kFebruary / 2d));
-  CHECK(store.list(kJanuary, kFebruary)->empty());
-  CHECK(store.list(kFebruary, kFebruary)->size() == 1);
+  auto const empty = store.list(kJanuary, kFebruary);
+  REQUIRE(empty.has_value());
+  CHECK(empty->optEpoch == ledger.epoch());
+  CHECK(empty->rows.empty());
+  CHECK(store.list(kFebruary, kFebruary)->rows.size() == 1);
   CHECK(codeOf(store.update(id, 1, content(1), ledger.writer(kToday))) == Error::Code::VersionConflict);
   CHECK(codeOf(store.remove(id, 1, ledger.writer(kToday))) == Error::Code::VersionConflict);
   REQUIRE(store.remove(id, 2, ledger.writer(kToday)).has_value());
-  CHECK(store.list(kFebruary, kFebruary)->empty());
+  CHECK(store.list(kFebruary, kFebruary)->rows.empty());
   CHECK(codeOf(store.update(id, 3, content(1), ledger.writer(kToday))) == Error::Code::VersionConflict);
   CHECK(codeOf(store.remove(id, 3, ledger.writer(kToday))) == Error::Code::VersionConflict);
   CHECK(ledger.connection()

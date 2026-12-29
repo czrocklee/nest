@@ -14,7 +14,7 @@ import { after } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
-import { shiftMonth, todayInTokyo } from "../../web/entry.js";
+import { shiftMonth } from "../../web/entry.js";
 import { Firefox } from "./firefox.mjs";
 import { Gateway, send } from "./gateway.mjs";
 import { atExit, undoAll, within } from "./limits.mjs";
@@ -59,7 +59,7 @@ async function freePorts() {
 
 const ratePathOf = (databasePath) => `${databasePath}.rate`;
 
-async function startServer(databasePath, undo, attempts = 3) {
+async function startServer(databasePath, undo, timeZone, attempts = 3) {
   const [port, healthPort] = await freePorts();
   const server = spawn(
     join(kBuild, "nest-test-server"),
@@ -67,6 +67,7 @@ async function startServer(databasePath, undo, attempts = 3) {
       ["--test-jwks", join(directory, "jwks.json")],
       ["--db", databasePath],
       ["--web-root", kWebRoot],
+      ["--time-zone", timeZone],
       ["--port", port],
       ["--health-port", healthPort],
       ["--access-team-domain", "household.cloudflareaccess.com"],
@@ -104,7 +105,7 @@ async function startServer(databasePath, undo, attempts = 3) {
 
   // Another process can take a port after freePorts() has let it go.
   if (/cannot (listen|bind)/.test(output) && attempts > 1) {
-    return startServer(databasePath, undo, attempts - 1);
+    return startServer(databasePath, undo, timeZone, attempts - 1);
   }
 
   throw new Error(`nest-test-server did not start:\n${output}`);
@@ -112,10 +113,13 @@ async function startServer(databasePath, undo, attempts = 3) {
 
 class App {
   firefox = firefox;
-  today = todayInTokyo();
-  thisMonth = this.today.slice(0, 7);
-  lastMonth = shiftMonth(this.thisMonth, -1);
-  startMonth = shiftMonth(this.thisMonth, -2);
+
+  constructor(timeZone) {
+    this.today = new Intl.DateTimeFormat("sv-SE", { timeZone }).format();
+    this.thisMonth = this.today.slice(0, 7);
+    this.lastMonth = shiftMonth(this.thisMonth, -1);
+    this.startMonth = shiftMonth(this.thisMonth, -2);
+  }
 
   // The ledger itself, for checking it and for changes by someone else.
   sql(query, ...values) {
@@ -137,13 +141,14 @@ class App {
     const at = new Date(Date.now() - minutes * 60_000).toISOString().replace(/\.\d+/, "");
     const member = `${by}@example.test`;
     this.sql(
-      `INSERT INTO expense (request_id, request_hash, amount, category_id, merchant, spent_on, created_by, created_at,
-       updated_by, updated_at) SELECT ?, '', ?, id, ?, ?, ?, ?, ?, ? FROM category WHERE name = ?`,
+      `INSERT INTO expense (request_id, request_hash, amount, currency, category_id, merchant, spent_on, created_by,
+       created_at, updated_by, updated_at) SELECT ?, '', ?, (SELECT base_currency FROM ledger), id, ?, ?, ?, ?, ?, ?
+       FROM category WHERE name = ?`,
       crypto.randomUUID(), amount, merchant, day, member, at, member, at, category,
     );
   }
 
-  // Yen per yuan from now on, or null when there is no telling.
+  // Applies to any requested currency pair. Null simulates a rate service outage.
   setRate = (rate) => (rate === null ? rmSync(this.ratePath) : writeFileSync(this.ratePath, rate));
 
   // Move the ledger and its sole budget together.
@@ -152,12 +157,13 @@ class App {
     this.sql("UPDATE budget_change SET effective_month = ?", month);
   }
 
-  replaceLedger = () => this.sql("UPDATE ledger SET epoch = ?", crypto.randomUUID());
+  replaceLedger = (currency = null) =>
+    this.sql("UPDATE ledger SET epoch = ?, base_currency = COALESCE(?, base_currency)", crypto.randomUUID(), currency);
 }
 
 // Without a ledger the database is new, as on the first day.
-export async function start(t, { isOpen = true, hasLedger = true } = {}) {
-  const app = new App();
+export async function start(t, { isOpen = true, hasLedger = true, baseCurrency = "JPY", timeZone = "Asia/Tokyo" } = {}) {
+  const app = new App(timeZone);
   const undo = []; // filled as things start, since any of the steps may fail
   t.after(async () => {
     const errors = [...(await undoAll(undo)), ...(app.gateway?.errors ?? [])];
@@ -172,12 +178,12 @@ export async function start(t, { isOpen = true, hasLedger = true } = {}) {
 
   if (hasLedger) {
     const setup = ["setup", "--start-month", app.startMonth, "--budget", "100000", "--actor", "a@example.test"];
-    run("nest-admin", "--db", databasePath, ...setup);
+    run("nest-admin", "--db", databasePath, "--time-zone", timeZone, ...setup, "--currency", baseCurrency);
   }
 
   app.ratePath = ratePathOf(databasePath);
   app.setRate("24.091");
-  const port = await startServer(databasePath, undo);
+  const port = await startServer(databasePath, undo, timeZone);
   app.database = new DatabaseSync(databasePath, { timeout: 5000 });
   undo.push(() => app.database.close());
   app.gateway = new Gateway(port, assertions);

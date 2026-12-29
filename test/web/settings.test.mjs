@@ -269,7 +269,7 @@ test("an adjustment that was to be confirmed here is told as added when another 
   await sendAdjustment(one, "500");
   await one.close();
   await one.answer(0, lost);
-  assert.match(one.texts().join(), /再打开“加一笔调整”就能确认$/);
+  assert.match(one.texts().join(), /请在月览里点“调整余额”核对$/);
   await two.observe([added(one.calls[0])]);
   await one.open();
   assert.deepEqual([one.value("amount"), one.status()], ["", "上次那笔已经在账本里了，请在列表里核对"]);
@@ -391,7 +391,7 @@ test("an addition in doubt is told, not offered, once its ledger is replaced", a
   await sendAdjustment(it, "500");
   await it.close();
   await it.answer(0, lost);
-  assert.match(it.texts().join(), /再打开“加一笔调整”就能确认$/);
+  assert.match(it.texts().join(), /请在月览里点“调整余额”核对$/);
   it.page.ledger = { ...it.page.ledger, epoch: "e2" };
   await it.observe([]);
   assert.deepEqual(it.texts(), [kCheck]);
@@ -529,11 +529,12 @@ test("a list read before a newer ledger does not take back what was sent to it",
 // ---------------------------------------------------------------- categories
 
 const kCategories = [{ id: 1, requestId: null, name: "外食", icon: "🍜", version: 1 }];
+const catalog = (...more) => ok({ epoch: "e1", categories: [...kCategories, ...more] });
 
 async function sendCategory(it, name) {
   const read = it.calls.length;
   await it.open();
-  await it.answer(read, ok({ categories: kCategories }));
+  await it.answer(read, catalog());
   await it.type({ name, icon: "🐈" });
   await it.submit();
 }
@@ -581,7 +582,7 @@ test("a failed withdrawal does not hide the lock that stopped the send", async (
 test("a claim that times out before its read cannot add an unsent attempt later", async (t) => {
   const it = new Tab("catalog", createCatalog);
   await it.open();
-  await it.answer(0, ok({ categories: kCategories }));
+  await it.answer(0, catalog());
   await it.type({ name: "Pets", icon: "🐈" });
   const update = store.update.bind(store);
   let resume;
@@ -621,7 +622,7 @@ test("an unsent retry does not contradict an earlier success", async (t) => {
   await sendCategory(it, "Pets");
   await it.close();
   await it.open();
-  await it.answer(2, ok({ categories: kCategories }));
+  await it.answer(2, catalog());
   const retry = Promise.withResolvers();
   t.mock.method(store, "update").mock.mockImplementationOnce(() => retry.promise);
   await it.submit();
@@ -642,14 +643,14 @@ test("a category found on reopening is named without replacing the draft", async
   await it.close();
   await it.open();
   const stored = { id: 17, ...it.calls[1].body, version: 1 };
-  await it.answer(2, ok({ categories: [...kCategories, stored] }));
+  await it.answer(2, catalog(stored));
   assert.match(it.status(), /已有.*Pets/);
   assert.ok($("catalog-submit").disabled, "no need to add it again");
   assert.equal(it.value("name"), "Pets");
   await it.close();
   await it.open();
   const renamed = { ...stored, name: "Cats", version: 2 };
-  await it.answer(3, ok({ categories: [...kCategories, renamed] }));
+  await it.answer(3, catalog(renamed));
   assert.match(it.status(), /现在是.*Cats/);
   assert.equal(it.value("name"), "Pets");
   await it.submit();
@@ -665,7 +666,7 @@ test("a category in a restored snapshot still calls for review", async () => {
   await it.open();
   it.page.ledger.epoch = "e2";
   const stored = { id: 17, ...it.calls[1].body, version: 1 };
-  await it.answer(2, ok({ categories: [...kCategories, stored] }));
+  await it.answer(2, catalog(stored));
   assert.match(it.status(), /账本恢复或重建过.*核对/);
   assert.ok($("catalog-submit").disabled);
 });
@@ -688,7 +689,7 @@ test("a category in doubt outlives every refusal of its retry", async () => {
     const later = new Tab("catalog", createCatalog); // as after signing in again
     await later.open();
     assert.equal(later.value("name"), "Pets", JSON.stringify(reply));
-    await later.answer(0, ok({ categories: kCategories }));
+    await later.answer(0, catalog());
     await later.submit();
     assert.equal(later.calls[1].body.requestId, it.calls[1].body.requestId);
   }
@@ -699,7 +700,7 @@ test("a category once added is not denied because its name is taken", async () =
   await sendCategory(it, "Pets");
   await it.close();
   await it.open();
-  await it.answer(2, ok({ categories: kCategories }));
+  await it.answer(2, catalog());
   await it.submit();
   await it.close();
   const categories = [...kCategories, { id: 2, ...it.calls[1].body, version: 1 }];
@@ -760,7 +761,7 @@ test("a budget saved by a lost answer is not denied once it has changed again", 
   await it.close();
   const later = budgetAt(7, { "2026-11": 1, "2026-12": 150 });
   await it.answer(first + 1, refused(409, "budget_revision_conflict", later));
-  assert.deepEqual(it.texts(), ["! 没有收到结果，预算可能已经改了：2026年12月起每月 ¥150。请打开“每月预算”核对"]);
+  assert.deepEqual(it.texts(), ["! 没有收到结果，预算可能已经改了：2026年12月起每月 ¥150。请在月览里点“改预算”核对"]);
 
   // Without one in doubt this was refused.
   const other = new Tab("budget", createBudget);
@@ -772,7 +773,7 @@ test("a budget saved by a lost answer is not denied once it has changed again", 
 
 test("of two changes of one revision each is told, and only one can be saved", async () => {
   const saving = "预算已改好：2026年12月起每月 ¥150";
-  const refusal = "! 预算没有改成：2026年12月起每月 ¥170。请重新打开“每月预算”";
+  const refusal = "! 预算没有改成：2026年12月起每月 ¥170。请在月览里再点“改预算”";
   const now = budgetAt(6, { "2026-12": 150 });
 
   for (const isFirstLate of [false, true]) {

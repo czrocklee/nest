@@ -2,7 +2,7 @@
 // must not make the subtotal a sum of just the rows on screen.
 import { $, action, element } from "./dom.js";
 import { dayList, emptyDay, groupDays, rowsOf } from "./entries.js";
-import { daysBefore, shiftMonth, todayInTokyo, total, yen } from "./entry.js";
+import { daysBefore, shiftMonth, ledgerDay, total, money } from "./entry.js";
 import { app, nameOfAnyDay, page } from "./page.js";
 import { longMonth, shortDay, t, weekdayOf } from "./text.js";
 import { showView } from "./views.js";
@@ -67,7 +67,7 @@ function heading(date, today, group, onClick) {
   if (group.waiting.length) parts.append(element("small", "warn", t.waiting.count(group.waiting.length)));
   if (count) {
     const hasRefund = group.expenses.some((expense) => expense.amount < 0);
-    const text = amount < 0 ? t.nav.returned(yen(-amount)) : hasRefund ? t.nav.net(yen(amount)) : yen(amount);
+    const text = amount < 0 ? t.nav.returned(money(-amount)) : hasRefund ? t.nav.net(money(amount)) : money(amount);
     parts.append(element("b", "", text));
   } else if (!group.waiting.length) {
     parts.append(element("small", "", group.adjustments.length ? t.nav.onlyAdjustment : t.nav.none));
@@ -107,7 +107,7 @@ function* previewDays() {
 export function renderDays(waiting) {
   if (!journal || page.ledger?.status !== "active") return;
   const { expenses, adjustments, loaded, context } = journal;
-  const today = todayInTokyo();
+  const today = ledgerDay();
   days = groupDays(expenses, adjustments, { waiting, loaded, today });
   drawPreview(previewDays(), context, today);
   drawJournal(days, context, today);
@@ -117,11 +117,11 @@ export function renderDays(waiting) {
 function jumpTo(date) {
   $("choose-day").close();
   showView("journal", 0);
-  if (date !== todayInTokyo()) document.querySelector(`#days-list [data-date="${date}"]`)?.scrollIntoView();
+  if (date !== ledgerDay()) document.querySelector(`#days-list [data-date="${date}"]`)?.scrollIntoView();
 }
 
 function renderWeek() {
-  const today = todayInTokyo();
+  const today = ledgerDay();
   const buttons = Array.from({ length: 7 }, (_, i) => {
     const date = daysBefore(today, i);
     const button = heading(date, today, days.get(date) ?? emptyDay(), () => jumpTo(date));

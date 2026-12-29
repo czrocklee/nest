@@ -1,7 +1,7 @@
 // Asks when both members have recorded the same amount (design §10.2).
 
 import { $, action, element, hold, makeWhat, redraw } from "./dom.js";
-import { yen } from "./entry.js";
+import { money } from "./entry.js";
 import { clearReceipt } from "./messages.js";
 import { amountsOf, app, categoryOf, nameOfAnyDay, nameOrId, page, recorderOf } from "./page.js";
 import { t } from "./text.js";
@@ -68,7 +68,7 @@ function renderChecks() {
     if (pairs.length === 0) {
       return [];
     }
-    const summary = t.twin.summary(pairs.length, yen(first.own.amount));
+    const summary = t.twin.summary(pairs.length, money(first.own.amount));
     return [action(summary, () => review(first.id))];
   });
 
@@ -87,7 +87,7 @@ function row(expense) {
   const category = nameOrId(categoryId);
   const detail = [nameOfAnyDay(spentOn), category, recorderOf(expense)].join(" · ");
   const item = element("li", "item");
-  item.append(makeWhat(icon, merchant ?? category, detail, note), element("span", "yen", amountsOf(expense)));
+  item.append(makeWhat(icon, merchant ?? category, detail, note), element("span", "money", amountsOf(expense)));
   return item;
 }
 
@@ -113,7 +113,7 @@ $("compare").addEventListener("close", () => {
 function comparison({ id, epoch, own, twin }) {
   const dialog = $("compare");
   const minutes = Math.round((Date.parse(own.createdAt) - Date.parse(twin.createdAt)) / 60_000);
-  const amount = yen(own.amount);
+  const amount = money(own.amount);
   const button = (name, text, act) => {
     const control = action(text, (event) => {
       if (dialog.open && event.currentTarget.isConnected && page.ledger?.epoch === epoch && !page.isStuck) {

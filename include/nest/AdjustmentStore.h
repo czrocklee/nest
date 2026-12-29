@@ -50,7 +50,7 @@ namespace nest
     explicit AdjustmentStore(SQLite::Database& connection) noexcept;
 
     // Those of one month that are not deleted, latest first.
-    Result<std::vector<Adjustment>> list(std::chrono::year_month month, std::chrono::year_month currentMonth) const;
+    Result<LedgerList<Adjustment>> list(std::chrono::year_month month, std::chrono::year_month currentMonth) const;
 
     // Whatever its state; NotFound without one.
     Result<Adjustment> find(std::int64_t id) const;

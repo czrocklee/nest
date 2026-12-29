@@ -1,5 +1,38 @@
 {
   "nodes": {
+    "aobusToolchain": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798561131,
+        "narHash": "sha256-Iopc2xX7x/jg9Pvz4ffT1nCfy41kwGRGCFGIx+1fE6s=",
+        "owner": "czrocklee",
+        "repo": "aobus-toolchain",
+        "rev": "2bd8cda3589971f3a6cfbd00854f2c5408bcd064",
+        "type": "github"
+      },
+      "original": {
+        "owner": "czrocklee",
+        "repo": "aobus-toolchain",
+        "rev": "2bd8cda3589971f3a6cfbd00854f2c5408bcd064",
+        "type": "github"
+      }
+    },
+    "bazelPkgs": {
+      "locked": {
+        "lastModified": 1794042290,
+        "narHash": "sha256-ziZn2PvCJE5JEEpqTdxXwJpPB+L3YqoCpTAMCzyaP3U=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "f4a03c008967841f2a0b3cb7c436fc6fc31671f6",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "f4a03c008967841f2a0b3cb7c436fc6fc31671f6",
+        "type": "github"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1795258312,
@@ -18,6 +51,8 @@
     },
     "root": {
       "inputs": {
+        "aobusToolchain": "aobusToolchain",
+        "bazelPkgs": "bazelPkgs",
         "nixpkgs": "nixpkgs"
       }
     }

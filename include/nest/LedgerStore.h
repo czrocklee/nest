@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <nest/Currency.h>
 #include <nest/Error.h>
 
 #include <SQLiteCpp/Database.h>
@@ -12,6 +13,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace nest
 {
@@ -27,6 +29,16 @@ namespace nest
     LedgerStatus status = LedgerStatus::Uninitialized;
     std::optional<std::chrono::year_month> optStartMonth{};
     std::optional<std::string> optEpoch{};
+    Currency baseCurrency = Currency::Jpy;
+  };
+
+  // Even an empty list belongs to the epoch of its read snapshot. Only a
+  // database that has not been set up yet has no epoch.
+  template<typename Row>
+  struct LedgerList final
+  {
+    std::optional<std::string> optEpoch{};
+    std::vector<Row> rows{};
   };
 
   // Who asks for a write, from which page and when.
@@ -46,6 +58,7 @@ namespace nest
     std::int64_t initialBudget = 0;
     std::string actor{};
     std::chrono::sys_seconds requestedAt{};
+    Currency baseCurrency = Currency::Jpy;
   };
 
   // Preconditions over a state read in the caller's own transaction, so what
@@ -96,7 +109,8 @@ namespace nest
 namespace nest::detail
 {
   Result<> requireCategory(SQLite::Database& connection, std::int64_t categoryId);
-  Result<std::chrono::year_month> checkLedgerMonth(SQLite::Database& connection,
-                                                   std::chrono::year_month month,
-                                                   std::chrono::year_month currentMonth);
+  std::optional<std::string> readEpoch(SQLite::Database& connection);
+  Result<std::string> epochForMonth(SQLite::Database& connection,
+                                    std::chrono::year_month month,
+                                    std::chrono::year_month currentMonth);
 } // namespace nest::detail

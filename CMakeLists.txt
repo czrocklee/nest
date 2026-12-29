@@ -36,6 +36,7 @@ add_library(nest_core STATIC
   lib/BudgetStore.cpp
   lib/Calendar.cpp
   lib/CatalogStore.cpp
+  lib/Currency.cpp
   lib/Database.cpp
   lib/Error.cpp
   lib/ExpenseStore.cpp
