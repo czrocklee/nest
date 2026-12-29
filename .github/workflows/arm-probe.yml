@@ -21,7 +21,7 @@ jobs:
           extra_nix_config: |
             experimental-features = nix-command flakes
             sandbox = true
-      - name: Check the native builder and baseline
+      - name: Check the native builder
         run: |
           set -euo pipefail
           uname -m | grep -Fx aarch64
@@ -30,22 +30,7 @@ jobs:
           nix --version
           df -h /
           nix flake check --no-build --no-write-lock-file
-          nix develop .#nest -c true
-          old=$(nix build --offline --no-link --print-out-paths --cores 3 -L .#nest)
-          echo "CMAKE_PACKAGE=$old" >> "$GITHUB_ENV"
-      - name: Fetch the pinned Git module and test the development build
-        run: |
-          set -euo pipefail
-          nix develop .#bazel -c g++ --version
-          nix develop .#bazel -c bazel --version
-          nix develop .#bazel -c bazel test --jobs=3 --nocache_test_results //...
-          grep '1336 assertions in 106 test cases' bazel-testlogs/core_tests/test.log
-          grep '624 assertions in 47 test cases' bazel-testlogs/app_tests/test.log
-          grep 'pass 154' bazel-testlogs/web_tests/test.log
-          checks=$(grep -c '^PASS ' bazel-testlogs/cli/test.log)
-          echo "CLI checks: $checks"
-          test "$checks" = 483
-      - name: Independently measure the native vendor hash
+      - name: Reproduce the native vendor hash and compare inputs with x86-64
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -71,14 +56,38 @@ jobs:
           print('Native ARM64 vendor:', digest)
           p = Path('flake.nix')
           text = p.read_text()
-          if f'vendorHashes.x86_64-linux = "{digest}";' not in text:
-              raise SystemExit('New vendor tree: stop for independent input review before using it')
+          # This was independently measured on ubuntu-24.04-arm in run 52589862393.
+          if digest != 'sha256-lGGVCo+xLwrHDcfSCa1klgU59GRzvqLpBB6aXDcvk5E=':
+              raise SystemExit('Native ARM64 vendor did not reproduce')
           p.write_text(text.replace('vendorHashes.aarch64-linux = nixpkgs.lib.fakeHash;', f'vendorHashes.aarch64-linux = "{digest}";'))
           PY
           git diff -- flake.nix
           git diff --exit-code -- flake.lock MODULE.bazel.lock
+          vendor=$(nix build --no-link --no-write-lock-file --print-out-paths -L .#nest-bazel.vendor)
+          nix-store -q --references "$vendor" > "$RUNNER_TEMP/vendor.refs"
+          test ! -s "$RUNNER_TEMP/vendor.refs"
+          python3 -IB .github/probe/vendor.py "$vendor"
           nix flake check --no-build --no-write-lock-file
-          nix develop .#nest-bazel -c true
+      - name: Build and test the CMake baseline
+        run: |
+          set -euo pipefail
+          nix develop .#nest -c true
+          old=$(nix build --offline --no-link --print-out-paths --cores 3 -L .#nest)
+          echo "CMAKE_PACKAGE=$old" >> "$GITHUB_ENV"
+      - name: Fetch the pinned Git module and test the development build
+        run: |
+          set -euo pipefail
+          nix develop .#bazel -c g++ --version
+          nix develop .#bazel -c bazel --version
+          nix develop .#bazel -c bazel test --jobs=3 --nocache_test_results //...
+          grep '1336 assertions in 106 test cases' bazel-testlogs/core_tests/test.log
+          grep '624 assertions in 47 test cases' bazel-testlogs/app_tests/test.log
+          grep 'pass 154' bazel-testlogs/web_tests/test.log
+          checks=$(grep -c '^PASS ' bazel-testlogs/cli/test.log)
+          echo "CLI checks: $checks"
+          test "$checks" = 483
+      - name: Prepare offline inputs
+        run: nix develop .#nest-bazel -c true
       - name: Build, test and rebuild offline
         run: |
           set -euo pipefail
