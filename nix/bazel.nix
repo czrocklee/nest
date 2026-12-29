@@ -7,13 +7,15 @@
   distdir ? null,
 }: let
   inherit (pkgs) lib;
-  inherit (pkgs.stdenv) cc;
+  inherit (nest) stdenv;
+  inherit (stdenv) cc;
   toolchainPin = ''
     git_override(
         module_name = "aobus_toolchain",
         commit = "${aobusToolchain.rev}",
   '';
   offline = pkgs.callPackage "${aobusToolchain}/nix/offline.nix" {
+    inherit stdenv;
     bazel = tools.bazel_9;
     inherit (tools) jdk21_headless;
   };
@@ -40,7 +42,7 @@
 in
   assert lib.assertMsg (lib.hasInfix toolchainPin (builtins.readFile ../MODULE.bazel))
   "Keep the aobus_toolchain commit in MODULE.bazel and flake.nix in sync.";
-    pkgs.stdenv.mkDerivation {
+    stdenv.mkDerivation {
       inherit (nest) pname version meta;
       inherit src;
       inherit (plan) buildPhase;

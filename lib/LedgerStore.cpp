@@ -17,16 +17,16 @@
 
 namespace nest
 {
+  struct LedgerSetupRecord final
+  {
+    std::string startMonth{};
+    std::int64_t initialBudget = 0;
+    std::string epoch{};
+    std::string baseCurrency{};
+  };
+
   namespace
   {
-    struct LedgerSetupRecord final
-    {
-      std::string startMonth{};
-      std::int64_t initialBudget = 0;
-      std::string epoch{};
-      std::string baseCurrency{};
-    };
-
     LedgerStatus statusFor(std::chrono::year_month const startMonth, std::chrono::year_month const currentMonth)
     {
       return startMonth > currentMonth ? LedgerStatus::NotStarted : LedgerStatus::Active;

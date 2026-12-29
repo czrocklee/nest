@@ -21,30 +21,30 @@
 
 namespace nest
 {
+  struct ExpenseRecord final
+  {
+    std::string requestId{};
+    std::int64_t amount = 0;
+    std::string currency{};
+    std::optional<std::int64_t> originalAmount{};
+    std::optional<std::int64_t> rateMicro{};
+    std::optional<std::string> rateDate{};
+    std::int64_t categoryId = 0;
+    std::optional<std::string> merchant{};
+    std::string note{};
+    std::string spentOn{};
+    std::int64_t version = 0;
+    std::optional<std::string> deletedAt{};
+    std::optional<std::string> eventId{};
+  };
+
+  struct AbandonedRequestRecord final
+  {
+    std::string requestId{};
+  };
+
   namespace
   {
-    struct ExpenseRecord final
-    {
-      std::string requestId{};
-      std::int64_t amount = 0;
-      std::string currency{};
-      std::optional<std::int64_t> originalAmount{};
-      std::optional<std::int64_t> rateMicro{};
-      std::optional<std::string> rateDate{};
-      std::int64_t categoryId = 0;
-      std::optional<std::string> merchant{};
-      std::string note{};
-      std::string spentOn{};
-      std::int64_t version = 0;
-      std::optional<std::string> deletedAt{};
-      std::optional<std::string> eventId{};
-    };
-
-    struct AbandonedRequestRecord final
-    {
-      std::string requestId{};
-    };
-
     constexpr auto kSelectExpense =
       "SELECT id, request_id, amount, currency, original_amount, rate_micro, rate_date, category_id, merchant, note, "
       "spent_on, version, created_by, created_at, deleted_at, event_id";

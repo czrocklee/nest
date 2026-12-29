@@ -19,6 +19,15 @@
 
 namespace nest
 {
+  struct RateReply final
+  {
+    glz::raw_json amount{};
+    std::string base{};
+    std::string date{};
+    // Keep the decimal digits rather than rounding through a double.
+    std::map<std::string, glz::raw_json, std::less<>> rates{};
+  };
+
   namespace
   {
     constexpr std::int64_t kMaxRateMicro = 1'000'000'000;
@@ -26,15 +35,6 @@ namespace nest
 
     // How long a rate of an earlier day is used before asking for a newer one.
     constexpr auto kFreshFor = std::chrono::hours{1};
-
-    struct RateReply final
-    {
-      glz::raw_json amount{};
-      std::string base{};
-      std::string date{};
-      // Keep the decimal digits rather than rounding through a double.
-      std::map<std::string, glz::raw_json, std::less<>> rates{};
-    };
 
     struct RateOptions final : glz::opts
     {

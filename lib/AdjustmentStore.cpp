@@ -17,19 +17,19 @@
 
 namespace nest
 {
+  struct AdjustmentRecord final
+  {
+    std::int64_t amount = 0;
+    std::string reason{};
+    std::string madeOn{};
+    std::int64_t version = 0;
+    bool deleted = false;
+  };
+
   namespace
   {
     constexpr auto kSelect =
       "SELECT id, request_id, amount, reason, made_on, version, created_by, deleted_at FROM adjustment ";
-
-    struct AdjustmentRecord final
-    {
-      std::int64_t amount = 0;
-      std::string reason{};
-      std::string madeOn{};
-      std::int64_t version = 0;
-      bool deleted = false;
-    };
 
     Result<Adjustment> readAdjustment(SQLite::Statement& query)
     {

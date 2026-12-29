@@ -18,15 +18,15 @@
 
 namespace nest
 {
+  struct CategoryRecord final
+  {
+    std::string name{};
+    std::string icon{};
+    std::int64_t version = 0;
+  };
+
   namespace
   {
-    struct CategoryRecord final
-    {
-      std::string name{};
-      std::string icon{};
-      std::int64_t version = 0;
-    };
-
     CategoryRecord recordOf(Category const& category)
     {
       return {.name = category.name, .icon = category.icon, .version = category.version};

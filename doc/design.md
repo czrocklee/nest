@@ -593,7 +593,7 @@ Rows and their dialogs retain the member and epoch they were read under. The cat
 
 ## 11. Code conventions and repository layout
 
-C++26, GCC 15, repository `.clang-format`; naming (`_camelCase`, `kCamelCase`, `opt`/`res`); `final`, `noexcept`; `nest::Result<T> = std::expected<T, nest::Error>`; contract macros for programming errors are introduced with the first check that needs one and express programming errors only; third-party exceptions are contained at the adapter; Catch2 v3; Conventional Commits; English comments and documentation; `AGENTS.md`.
+C++26, repository `.clang-format`; naming (`_camelCase`, `kCamelCase`, `opt`/`res`); `final`, `noexcept`; `nest::Result<T> = std::expected<T, nest::Error>`; contract macros for programming errors are introduced with the first check that needs one and express programming errors only; third-party exceptions are contained at the adapter; Catch2 v3; Conventional Commits; English comments and documentation; `AGENTS.md`.
 
 ```
 nest/
@@ -608,7 +608,9 @@ nest/
 └── doc/design.md        # this document
 ```
 
-Dependencies, at the versions of the locked nixpkgs: Crow, glaze, nlohmann_json, SQLiteCpp, jwt-cpp, cpp-httplib, OpenSSL; Catch2, Python and Node for the tests; GCC 15.
+The product nixpkgs pin supplies GCC 16.2.0, Crow, glaze, nlohmann_json, SQLiteCpp, jwt-cpp, cpp-httplib and OpenSSL, plus Catch2, Python and Node for the tests. A separate tools pin supplies Bazel 9.2.0, its JDK and LLVM. The [Clang 23.1.3 development shells](../README.md#build-and-test) target the same glibc and libstdc++ as the GCC packages.
+
+Keep aggregates that glaze reflects in named namespaces, even when defined only in a `.cpp` file. Its field-name lookup uses an `extern` variable template that Clang rejects for types in anonymous namespaces.
 
 ## 12. Backup and restore
 
@@ -652,7 +654,7 @@ lastErrorStage (null|snapshot|integrity|fk|manifest|encrypt|upload|verify), last
 
 ## 13. Nix / deployment
 
-**Flake outputs**: for `<system>` = `x86_64-linux` or `aarch64-linux`, `packages.<system>.nest` (`nix build .#nest`, also `packages.<system>.default`) ships `nest-server`, `nest-admin` and `share/nest/web`. `nest-backup` is planned for M3. `checks.<system>.nest` builds the same package and runs CTest without fetching live keys. The flake also exports `devShells.<system>.default`, `formatter.<system>`, `overlays.default` and `nixosModules.default`.
+**Flake outputs**: for `<system>` = `x86_64-linux` or `aarch64-linux`, `packages.<system>.nest` (`nix build .#nest`, also `packages.<system>.default`) ships `nest-server`, `nest-admin` and `share/nest/web`. `nest-backup` is planned for M3. `checks.<system>.nest` builds the same package and runs CTest without fetching live keys. `packages.<system>.nest-bazel` is the alternative offline build on both architectures. The flake also exports `devShells.<system>.default`, `formatter.<system>`, `overlays.default` and `nixosModules.default`.
 
 **Building and sources**:
 - Build the system on the target host. Check host health and running services before and after switching.
@@ -678,8 +680,8 @@ After changing flake inputs, run `nix flake lock`. If the Bazel module graph cha
 
 After changing the toolchain, Bazel version, module graph, analysis flags or targets, refresh the vendor hash on each native builder:
 
-1. Set `vendorHashes.<system> = nixpkgs.lib.fakeHash;` locally in `flake.nix` (for example, `vendorHashes.aarch64-linux` on Arm64). Run `nix build --no-link .#nest-bazel.vendor` or the local archive command above. Expect a hash mismatch.
-2. Replace the fake hash with the reported `got:` value. A cache hit with another platform’s hash does not verify the dependency set.
+1. In `flake.nix`, temporarily replace the native system’s entry in `vendorHashes` with `nixpkgs.lib.fakeHash` (for example, `aarch64-linux = nixpkgs.lib.fakeHash;`). Run `nix build --no-link .#nest-bazel.vendor` or the local archive command above. Expect a hash mismatch.
+2. Replace the fake hash with the reported `got:` value. Bazel’s repository fingerprints can differ even when both architectures use identical sources. A cache hit with another platform’s hash does not verify the dependency set.
 3. Build and test the [offline package](../README.md#offline-bazel-package) and its installed programs before committing the platform entry. To roll back, restore the module, flake, both lockfiles and vendor hash together.
 
 **NixOS module** (multi-instance). The example below is the **target configuration** at the end of M3, not the options available today; each milestone adds its options. See the [current module example](../README.md#nixos). The module writes `services.nest.users` to the Nix store, so local users can read member emails and display names.

@@ -9,7 +9,7 @@ let
   outputs = flake.outputs {
     self.packages.${system}.nest = package;
     nixpkgs = pkgsPath;
-    bazelPkgs = {};
+    toolPkgs = {};
     aobusToolchain = {};
   };
   configFor = fault: (import (pkgsPath + "/nixos/lib/eval-config.nix") {

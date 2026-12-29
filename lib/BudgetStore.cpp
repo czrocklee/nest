@@ -18,20 +18,20 @@
 
 namespace nest
 {
+  struct ChangeRecord final
+  {
+    std::string effectiveMonth{};
+    std::int64_t amount = 0;
+  };
+
+  struct RevisionRecord final
+  {
+    std::int64_t revisionBefore = 0;
+    std::int64_t revisionAfter = 0;
+  };
+
   namespace
   {
-    struct ChangeRecord final
-    {
-      std::string effectiveMonth{};
-      std::int64_t amount = 0;
-    };
-
-    struct RevisionRecord final
-    {
-      std::int64_t revisionBefore = 0;
-      std::int64_t revisionAfter = 0;
-    };
-
     BudgetChanges readChanges(SQLite::Database& connection, std::int64_t const revision)
     {
       auto budget = BudgetChanges{.revision = revision};

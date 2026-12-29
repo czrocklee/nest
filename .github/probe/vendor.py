@@ -27,7 +27,7 @@ for item in sorted(vendor.iterdir()):
 # Only normalize fingerprint lines in a disposable copy. All source bytes, modes,
 # recorded marker inputs and registry entries must reproduce the reviewed x86 NAR.
 reference = Path(__file__).with_name('x86-markers.txt').read_text().splitlines()
-expected, = re.findall(r'vendorHashes.x86_64-linux = "([^"]+)";', Path('flake.nix').read_text())
+expected, = re.findall(r'\bx86_64-linux = "(sha256-[^"]+)";', Path('flake.nix').read_text())
 with tempfile.TemporaryDirectory() as tmp:
     copy = Path(tmp) / 'vendor'
     shutil.copytree(vendor, copy)

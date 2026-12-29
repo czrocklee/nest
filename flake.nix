@@ -3,8 +3,8 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
-    # Only Bazel 9.2 and its JDK come from the toolchain's snapshot.
-    bazelPkgs.url = "github:NixOS/nixpkgs/f4a03c008967841f2a0b3cb7c436fc6fc31671f6";
+    # Pin Bazel, its JDK and LLVM separately from the product SDK.
+    toolPkgs.url = "github:NixOS/nixpkgs/f4a03c008967841f2a0b3cb7c436fc6fc31671f6";
     aobusToolchain = {
       url = "github:czrocklee/aobus-toolchain/2bd8cda3589971f3a6cfbd00854f2c5408bcd064";
       flake = false;
@@ -14,11 +14,14 @@
   outputs = {
     self,
     nixpkgs,
-    bazelPkgs,
+    toolPkgs,
     aobusToolchain,
   }: let
     systems = ["x86_64-linux" "aarch64-linux"];
-    vendorHashes.x86_64-linux = "sha256-e2V1dCnVTB6WPUo6250Wlm/Bp+IHSNW7W1TI0sQXFK0=";
+    vendorHashes = {
+      aarch64-linux = "sha256-lGGVCo+xLwrHDcfSCa1klgU59GRzvqLpBB6aXDcvk5E=";
+      x86_64-linux = "sha256-e2V1dCnVTB6WPUo6250Wlm/Bp+IHSNW7W1TI0sQXFK0=";
+    };
     pkgsFor = system:
       import nixpkgs {
         inherit system;
@@ -26,22 +29,20 @@
         config.allowUnfreePackages = ["nest"];
       };
     forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f (pkgsFor system));
+    nestFor = pkgs: pkgs.callPackage ./nix/package.nix {stdenv = pkgs.gcc16Stdenv;};
   in {
     packages = forAllSystems (pkgs: let
       inherit (pkgs.stdenv.hostPlatform) system;
-      nest = pkgs.callPackage ./nix/package.nix {};
-    in
-      {
-        inherit nest;
-        default = nest;
-      }
-      // pkgs.lib.optionalAttrs (vendorHashes ? ${system}) {
-        nest-bazel = pkgs.callPackage ./nix/bazel.nix {
-          inherit nest aobusToolchain;
-          tools = bazelPkgs.legacyPackages.${system};
-          vendorHash = vendorHashes.${system};
-        };
-      });
+      nest = nestFor pkgs;
+    in {
+      inherit nest;
+      default = nest;
+      nest-bazel = pkgs.callPackage ./nix/bazel.nix {
+        inherit nest aobusToolchain;
+        tools = toolPkgs.legacyPackages.${system};
+        vendorHash = vendorHashes.${system};
+      };
+    });
 
     checks = forAllSystems (pkgs: {
       # The package runs ctest in its checkPhase.
@@ -49,25 +50,37 @@
     });
 
     devShells = forAllSystems (pkgs: let
-      tools = bazelPkgs.legacyPackages.${pkgs.stdenv.hostPlatform.system};
+      inherit (pkgs.stdenv.hostPlatform) system;
+      inherit (self.packages.${system}) nest;
+      llvm = tools.llvmPackages_23;
+      tools = toolPkgs.legacyPackages.${system};
+      gcc = nest.stdenv.cc;
+      # The LLVM snapshot targets a newer glibc. Keep Nest's headers and runtime for both compilers.
+      clang = llvm.clang.override {
+        inherit (gcc) bintools libc;
+        gccForLibs = gcc.cc;
+      };
+      clangStdenv = pkgs.overrideCC pkgs.stdenv clang;
+      cmakeShell = stdenv:
+        (pkgs.mkShell.override {inherit stdenv;}) {
+          inputsFrom = [nest];
+          packages = [(llvm.clang-tools.override {inherit clang;}) pkgs.sqlite-interactive];
+        };
+      bazelShell = stdenv:
+        (pkgs.mkShell.override {inherit stdenv;}) {
+          packages = [tools.bazel_9 pkgs.git pkgs.python3 pkgs.nodejs-slim];
+          JAVA_HOME = "${tools.jdk21_headless}/lib/openjdk";
+          env = import ./nix/sdk.nix pkgs;
+        };
     in {
-      bazel = pkgs.mkShell {
-        packages = [tools.bazel_9 pkgs.git pkgs.python3 pkgs.nodejs-slim];
-        JAVA_HOME = "${tools.jdk21_headless}/lib/openjdk";
-        env = import ./nix/sdk.nix pkgs;
-      };
-
-      default = pkgs.mkShell {
-        inputsFrom = [self.packages.${pkgs.stdenv.hostPlatform.system}.nest];
-        packages = [
-          pkgs.clang-tools
-          pkgs.sqlite-interactive
-        ];
-      };
+      default = cmakeShell nest.stdenv;
+      bazel = bazelShell nest.stdenv;
+      clang = cmakeShell clangStdenv;
+      bazel-clang = bazelShell clangStdenv;
     });
 
     overlays.default = final: _prev: {
-      nest = final.callPackage ./nix/package.nix {};
+      nest = nestFor final;
     };
 
     nixosModules.default = import ./nix/module.nix self;

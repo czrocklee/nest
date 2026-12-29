@@ -12,9 +12,9 @@
 
 int main(int argc, char** argv)
 {
-  constexpr auto kJwksTimeout = std::chrono::seconds{10};
+  static constexpr auto kJwksTimeout = std::chrono::seconds{10};
   // For connecting and for the answer each: the page gives a send ten seconds.
-  constexpr auto kRateTimeout = std::chrono::seconds{3};
+  static constexpr auto kRateTimeout = std::chrono::seconds{3};
   constexpr auto kRateRest = std::chrono::seconds{60};
 
   auto const optionsRes =

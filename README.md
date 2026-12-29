@@ -64,7 +64,7 @@ You need to be online to save notes and events. Both members can read them, incl
 
 The C++26 server uses Crow and serializes transactions on a single SQLite connection. Each ledger change and its audit record commit together. The web app needs no JavaScript build step.
 
-On x86-64 or Arm64 Linux with Nix flakes enabled, run `nix build .#nest` to build the package and run CTest. To work from a local build instead:
+On x86-64 or Arm64 Linux with Nix flakes enabled, run `nix build .#nest` to build the package with GCC 16.2.0 and run CTest. To work from a local build instead:
 
 ```bash
 nix develop
@@ -73,7 +73,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-To try the parallel Bazel build, use its own development shell instead. It supplies Bazel 9.2 and the same GCC and C++ dependencies as the CMake build. The first build needs network access for Bazel modules. The default Nix package and NixOS module still use CMake.
+To try the parallel Bazel build, use its own development shell instead. It supplies Bazel 9.2.0 and the same GCC and C++ dependencies as the CMake build. The first build needs network access for Bazel modules. The default Nix package and NixOS module still use CMake.
 
 ```bash
 nix develop .#bazel
@@ -82,6 +82,8 @@ bazel test //...
 ```
 
 The Bazel programs are in `bazel-bin/`. The four test targets cover the C++ cases (`//:core_tests`, `//:app_tests`), CLI integration (`//:cli`) and Node suites (`//:web_tests`).
+
+For Clang 23.1.3, use `nix develop .#clang` for CMake or `nix develop .#bazel-clang` for Bazel. Both use the same libstdc++ as GCC. Start each shell outside the others. CMake caches the compiler: use a separate directory such as `build/clang` instead of `build` when switching compilers, or configure with `cmake --fresh`.
 
 Firefox tests run separately, using disposable ledgers and no Cloudflare account. Put Firefox on `PATH` or set `FIREFOX` to its executable. Run the command for your local build:
 
@@ -93,20 +95,20 @@ node --test test/browser/*.test.mjs
 NEST_BUILD="$PWD/bazel-bin" node --test test/browser/*.test.mjs
 ```
 
-To test the packaged page with either set of programs, set `NEST_WEB` to the absolute path of `result/share/nest/web`.
+If you chose a different CMake build directory, set `NEST_BUILD` to its absolute path. To test the packaged page with either set of programs, set `NEST_WEB` to the absolute path of `result/share/nest/web`.
 
 The [design](doc/design.md) explains [balance calculations](doc/design.md#8-budget-and-carry-over-semantics), the [REST API](doc/design.md#9-rest-api) and how `requestId` lets you [retry or abandon a pending request](doc/design.md#101-entry-and-the-entries-that-wait).
 
 ### Offline Bazel package
 
-On **x86-64 Linux**, prepare the build inputs while online, then build in the Nix sandbox:
+On x86-64 or Arm64 Linux, prepare the build inputs while online, then build in the Nix sandbox:
 
 ```bash
 nix develop .#nest-bazel -c true
 nix build --offline .#nest-bazel
 ```
 
-The first command prepares the fixed-output Bazel dependencies as well as the compiler, SDKs and test tools. The second runs the four Bazel test targets and repeats the CLI checks against the installed programs and page. Add `--rebuild` to the second command to rerun them if the package is already in the store. On Arm64, use `.#nest` until the Bazel package has been verified on a native builder.
+The first command prepares the fixed-output Bazel dependencies as well as the compiler, SDKs and test tools. The second runs the four Bazel test targets and repeats the CLI checks against the installed programs and page. Add `--rebuild` to the second command to rerun them if the package is already in the store.
 
 See the [Nix build notes](doc/design.md#13-nix--deployment) to supply local archives or refresh a platform’s vendor hash.
 

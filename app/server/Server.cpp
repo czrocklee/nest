@@ -61,6 +61,41 @@ struct glz::meta<nest::Catalog> final
 
 namespace nest::server
 {
+  struct ExpenseReply final
+  {
+    std::int64_t id = 0;
+    std::string requestId{};
+    std::int64_t amount = 0;
+    std::string_view currency{}; // as entered; amount is in the ledger's minor units
+    std::optional<std::int64_t> originalAmount{};
+    std::optional<std::int64_t> rateMicro{};
+    std::optional<std::string> rateDate{};
+    std::int64_t categoryId = 0;
+    std::optional<std::string> merchant{};
+    std::string note{};
+    std::string spentOn{};
+    std::optional<std::string> eventId{};
+    std::int64_t version = 0;
+    bool modified = false;
+    std::string createdBy{};
+    std::string createdByName{};
+    std::string createdAt{};
+    std::optional<std::string> deletedAt{};
+  };
+
+  struct AdjustmentReply final
+  {
+    std::int64_t id = 0;
+    std::string requestId{};
+    std::int64_t amount = 0;
+    std::string reason{};
+    std::string madeOn{};
+    std::int64_t version = 0;
+    std::string createdBy{};
+    std::string createdByName{};
+    std::optional<std::string> deletedAt{};
+  };
+
   namespace
   {
     constexpr auto kLoopback = "127.0.0.1";
@@ -68,41 +103,6 @@ namespace nest::server
     constexpr auto kAssertionHeader = "Cf-Access-Jwt-Assertion";
     constexpr auto kMemberHeader = "X-Nest-Member";
     constexpr auto kEpochHeader = "X-Nest-Epoch";
-
-    struct ExpenseReply final
-    {
-      std::int64_t id = 0;
-      std::string requestId{};
-      std::int64_t amount = 0;
-      std::string_view currency{}; // as entered; amount is in the ledger's minor units
-      std::optional<std::int64_t> originalAmount{};
-      std::optional<std::int64_t> rateMicro{};
-      std::optional<std::string> rateDate{};
-      std::int64_t categoryId = 0;
-      std::optional<std::string> merchant{};
-      std::string note{};
-      std::string spentOn{};
-      std::optional<std::string> eventId{};
-      std::int64_t version = 0;
-      bool modified = false;
-      std::string createdBy{};
-      std::string createdByName{};
-      std::string createdAt{};
-      std::optional<std::string> deletedAt{};
-    };
-
-    struct AdjustmentReply final
-    {
-      std::int64_t id = 0;
-      std::string requestId{};
-      std::int64_t amount = 0;
-      std::string reason{};
-      std::string madeOn{};
-      std::int64_t version = 0;
-      std::string createdBy{};
-      std::string createdByName{};
-      std::optional<std::string> deletedAt{};
-    };
 
     int httpStatusFor(Error::Code const code) noexcept
     {

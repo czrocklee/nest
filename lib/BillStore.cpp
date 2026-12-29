@@ -18,18 +18,18 @@
 
 namespace nest
 {
+  struct BillRecord final
+  {
+    std::int64_t categoryId = 0;
+    std::string merchant{};
+    std::optional<std::int64_t> amount{};
+    std::optional<std::string> skippedMonth{};
+
+    bool operator==(BillRecord const&) const = default;
+  };
+
   namespace
   {
-    struct BillRecord final
-    {
-      std::int64_t categoryId = 0;
-      std::string merchant{};
-      std::optional<std::int64_t> amount{};
-      std::optional<std::string> skippedMonth{};
-
-      bool operator==(BillRecord const&) const = default;
-    };
-
     // ?1 is the month to look for entries in.
     constexpr auto kSelect =
       "SELECT id, category_id, merchant, amount, skipped_month, EXISTS (SELECT 1 FROM expense "
