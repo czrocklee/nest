@@ -2,6 +2,7 @@ load("@aobus_toolchain//rules/linux:cxx.bzl", "CXX26")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
 CXXOPTS = CXX26 + [
     "-Wall",
@@ -282,4 +283,16 @@ cc_test(
         "@sdk//:sqlitecpp",
         "@test_sdk//:catch2",
     ],
+)
+
+filegroup(
+    name = "web",
+    srcs = glob(["web/**"]),
+)
+
+sh_test(
+    name = "web_tests",
+    size = "small",
+    srcs = ["test/web.sh"],
+    data = glob(["test/web/*.mjs"]) + [":web"],
 )

@@ -1,0 +1,23 @@
+Copyright (c) 2026 YANG LI. All Rights Reserved, except for the limited
+permission granted below.
+
+The Nest brand assets are the personal intellectual property of YANG LI.
+They include the logos, wordmarks, banners, taglines and design documentation
+in asset/brand/ and the application icons web/icon.svg, web/icon-180.png,
+web/icon-192.png and web/icon-512.png. They are not licensed under the MIT
+License or any other open-source license.
+
+Limited bundled-distribution permission is granted to reproduce and redistribute
+unmodified copies of these brand assets solely as part of a source or binary
+distribution of Nest or software derived from Nest. This permission includes
+serving and displaying the unmodified assets as part of the application and
+rendering them with layout-only changes such as scaling, clipping and opacity.
+
+This permission does not authorize modifying a brand asset, distributing or
+using it separately from Nest, using it as the name, logo or trade dress of
+another product, or implying sponsorship, endorsement or affiliation by the
+copyright holder. This notice must accompany every permitted source or binary
+distribution containing a brand asset.
+
+All other use, reproduction, modification, distribution or commercial use
+requires explicit written permission from the copyright holder.
