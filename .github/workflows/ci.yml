@@ -1,0 +1,101 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: GCC and Firefox
+            shell: default
+          - name: Clang
+            shell: clang
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &nix
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          enable_kvm: false
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            sandbox = true
+      - name: Run C++, CLI and Node tests
+        run: |
+          scratch=$(mktemp -d /dev/shm/nest-tests.XXXXXXXX)
+          trap 'rm -rf -- "$scratch"' EXIT
+          nix develop --no-update-lock-file .#${{ matrix.shell }} -c \
+            bazel test //... --jobs=4 --test_tmpdir="$scratch"
+      - name: Run Firefox tests against the GCC build
+        if: matrix.shell == 'default'
+        run: |
+          scratch=$(mktemp -d /dev/shm/nest-browser.XXXXXXXX)
+          trap 'rm -rf -- "$scratch"' EXIT
+          nix develop --no-update-lock-file .#browser -c \
+            env TMPDIR="$scratch" node --test --test-concurrency=2 test/browser/*.test.mjs
+
+  package:
+    name: Offline Nix package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - *nix
+      - name: Prepare the SDK, tools and Bazel vendor tree
+        run: |
+          test "$(nix config show system)" = x86_64-linux
+          test "$(nix config show sandbox)" = true
+          nix develop --no-update-lock-file .#nest -c true
+      - name: Build, test and check the installed programs offline
+        run: |
+          nix build --no-update-lock-file --offline --cores 4 --no-link --print-out-paths -L
+          nix flake check --no-update-lock-file --offline --cores 4 -L
+
+  quality:
+    name: Formatting and strict lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - *nix
+      - name: Check workflows and formatting
+        run: |
+          nix shell --no-update-lock-file --inputs-from . toolPkgs#actionlint toolPkgs#shellcheck -c actionlint
+          nix fmt --no-update-lock-file -- --check flake.nix nix/*.nix
+          nix develop --no-update-lock-file .#lint -c buildifier -mode=check -lint=warn BUILD.bazel MODULE.bazel
+          git ls-files -z -- '*.cpp' '*.h' | nix develop --no-update-lock-file .#lint -c xargs -0 clang-format --dry-run --Werror
+      - name: Run strict clang-tidy on every C++ source and header
+        run: |
+          nix develop --no-update-lock-file .#lint -c bazel test //:lint --keep_going --jobs=4 \
+            --execution_log_json_file="$RUNNER_TEMP/actions.json"
+          jq -e '.WarningsAsErrors == "*" and (.Checks | split(",") | index("aobus-*") != null)' bazel-bin/lint_options.json
+          jq -er '
+            select(.mnemonic == "AobusClangTidy") | .commandArgs
+            | select(any(.[]; startswith("--load=")))
+            | select(all(.[]; startswith("--checks=") | not))
+            | .[index("--") - 1]
+          ' "$RUNNER_TEMP/actions.json" | LC_ALL=C sort > "$RUNNER_TEMP/linted"
+          git ls-files -- '*.cpp' '*.h' | LC_ALL=C sort > "$RUNNER_TEMP/expected"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/linted"

@@ -1,3 +1,4 @@
+load("@aobus_toolchain//rules/analysis:defs.bzl", "clang_tidy_options", "clang_tidy_test")
 load("@aobus_toolchain//rules/linux:cxx.bzl", "CXX26")
 load("@aobus_toolchain//rules/testing:defs.bzl", "python_process_test")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
@@ -340,4 +341,56 @@ sh_test(
     size = "small",
     srcs = ["test/web.sh"],
     data = glob(["test/web/*.mjs"]) + [":web"],
+)
+
+clang_tidy_options(
+    name = "lint_options",
+    check_options = {
+        "aobus-include-convention.ProjectIncludePrefixes": "nest/",
+        "aobus-license-header.RequiredLicense": "MIT",
+    },
+    checks = ["aobus-*"],
+    tags = ["manual"],
+    warnings_as_errors = "*",
+)
+
+# Each header needs exactly one source as its compile context: `headers` names
+# it, and `sibling_headers` finds the source of the same name beside the header.
+# A header without one must be left out of the globs and mapped in `headers` to
+# a source that includes it.
+clang_tidy_test(
+    name = "lint",
+    size = "small",
+    headers = {
+        header: header.replace("include/nest/", "lib/").replace(".h", ".cpp")
+        for header in glob(["include/nest/*.h"])
+    } | {
+        "include/nest/detail/Json.h": "lib/BillStore.cpp",
+        "include/nest/detail/Text.h": "lib/Text.cpp",
+        "lib/AuditLog.h": "lib/ExpenseStore.cpp",
+        "lib/SqliteValue.h": "lib/BillStore.cpp",
+    },
+    options = ":lint_options",
+    plugin = "@aobus_tidy//:plugin",
+    profile = "strict",
+    sibling_headers = glob(
+        [
+            "app/**/*.h",
+            "lib/*.h",
+            "test/*.h",
+        ],
+        exclude = [
+            "lib/AuditLog.h",
+            "lib/SqliteValue.h",
+        ],
+    ),
+    tags = ["manual"],
+    targets = [
+        ":app_tests",
+        ":core_tests",
+        ":nest-admin",
+        ":nest-server",
+        ":nest-test-access",
+        ":nest-test-server",
+    ],
 )
