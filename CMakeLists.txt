@@ -8,6 +8,8 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(NEST_BUILD_TESTS "Build and register the CTest suites" ON)
 
+include(GNUInstallDirs)
+
 find_package(Threads REQUIRED)
 find_package(OpenSSL REQUIRED)
 find_package(SQLiteCpp CONFIG REQUIRED)
@@ -81,6 +83,11 @@ target_link_libraries(nest-server PRIVATE nest_server)
 add_executable(nest-admin app/admin/main.cpp)
 target_link_libraries(nest-admin PRIVATE nest_admin_options)
 
+install(TARGETS nest-server nest-admin RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(DIRECTORY web/ DESTINATION ${CMAKE_INSTALL_DATADIR}/nest/web)
+install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/nest)
+install(FILES asset/brand/LICENSE.txt DESTINATION ${CMAKE_INSTALL_DATADIR}/nest/asset/brand)
+
 if(NEST_BUILD_TESTS)
   find_package(Catch2 3 CONFIG REQUIRED)
   enable_testing()
@@ -120,7 +127,7 @@ if(NEST_BUILD_TESTS)
   catch_discover_tests(nest-tests)
 
   find_program(NODE_EXECUTABLE node REQUIRED)
-  foreach(suite IN ITEMS entry pending)
+  foreach(suite IN ITEMS adjustment audit budget catalog entry editor pending settings text)
     add_test(NAME web.${suite} COMMAND ${NODE_EXECUTABLE} --test ${CMAKE_CURRENT_SOURCE_DIR}/test/web/${suite}.test.mjs)
   endforeach()
 endif()
