@@ -11,6 +11,16 @@ option(NEST_BUILD_TESTS "Build and register the CTest suites" ON)
 find_package(OpenSSL REQUIRED)
 find_package(SQLiteCpp CONFIG REQUIRED)
 find_package(glaze CONFIG REQUIRED)
+find_package(nlohmann_json CONFIG REQUIRED)
+find_package(jwt-cpp CONFIG REQUIRED)
+find_package(httplib CONFIG REQUIRED)
+
+# With NON_BLOCKING_GETADDRINFO, glibc can finish a slow lookup after
+# httplib has returned and write into a dead stack frame.
+get_target_property(httplib_definitions httplib::httplib INTERFACE_COMPILE_DEFINITIONS)
+list(FILTER httplib_definitions EXCLUDE REGEX "NON_BLOCKING_GETADDRINFO")
+set_target_properties(httplib::httplib PROPERTIES INTERFACE_COMPILE_DEFINITIONS "${httplib_definitions}")
+
 add_compile_options(-Wall -Wextra -Wpedantic -Werror=return-type)
 
 add_library(nest_core STATIC
@@ -35,11 +45,31 @@ add_library(nest_core STATIC
 target_include_directories(nest_core PUBLIC include)
 target_link_libraries(nest_core PUBLIC SQLiteCpp PRIVATE glaze::glaze OpenSSL::Crypto)
 
+add_library(nest_access STATIC
+  lib/AccessVerifier.cpp
+  lib/JwksClient.cpp
+  lib/Members.cpp
+)
+target_link_libraries(nest_access
+  PUBLIC nest_core
+  PRIVATE httplib::httplib jwt-cpp::jwt-cpp nlohmann_json::nlohmann_json
+)
+
+add_library(nest_rates STATIC lib/ExchangeRate.cpp)
+target_link_libraries(nest_rates PUBLIC nest_core PRIVATE glaze::glaze httplib::httplib)
+
 if(NEST_BUILD_TESTS)
   find_package(Catch2 3 CONFIG REQUIRED)
   enable_testing()
 
+  add_library(nest_access_test_support STATIC test/AccessTestSupport.cpp)
+  target_link_libraries(nest_access_test_support
+    PUBLIC nest_access jwt-cpp::jwt-cpp nlohmann_json::nlohmann_json
+    PRIVATE OpenSSL::Crypto
+  )
+
   add_executable(nest-tests
+    test/AccessVerifierTest.cpp
     test/AdjustmentStoreTest.cpp
     test/AuditHistoryTest.cpp
     test/BillStoreTest.cpp
@@ -47,15 +77,17 @@ if(NEST_BUILD_TESTS)
     test/BudgetStoreTest.cpp
     test/CalendarTest.cpp
     test/CatalogStoreTest.cpp
+    test/ExchangeRateTest.cpp
     test/ExpenseStoreTest.cpp
     test/LedgerFixture.cpp
     test/LedgerStoreTest.cpp
+    test/MembersTest.cpp
     test/MemoryStoreTest.cpp
     test/MigrationTest.cpp
     test/TestSupport.cpp
   )
   target_link_libraries(nest-tests
-    PRIVATE nest_core Catch2::Catch2WithMain
+    PRIVATE nest_rates nest_access_test_support Catch2::Catch2WithMain
   )
 
   include(Catch)
