@@ -8,6 +8,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(NEST_BUILD_TESTS "Build and register the CTest suites" ON)
 
+find_package(Threads REQUIRED)
 find_package(OpenSSL REQUIRED)
 find_package(SQLiteCpp CONFIG REQUIRED)
 find_package(glaze CONFIG REQUIRED)
@@ -20,6 +21,8 @@ find_package(httplib CONFIG REQUIRED)
 get_target_property(httplib_definitions httplib::httplib INTERFACE_COMPILE_DEFINITIONS)
 list(FILTER httplib_definitions EXCLUDE REGEX "NON_BLOCKING_GETADDRINFO")
 set_target_properties(httplib::httplib PROPERTIES INTERFACE_COMPILE_DEFINITIONS "${httplib_definitions}")
+
+find_package(Crow CONFIG REQUIRED)
 
 add_compile_options(-Wall -Wextra -Wpedantic -Werror=return-type)
 
@@ -58,6 +61,26 @@ target_link_libraries(nest_access
 add_library(nest_rates STATIC lib/ExchangeRate.cpp)
 target_link_libraries(nest_rates PUBLIC nest_core PRIVATE glaze::glaze httplib::httplib)
 
+add_library(nest_admin_options STATIC app/admin/AdminOptions.cpp)
+target_link_libraries(nest_admin_options PUBLIC nest_core PRIVATE glaze::glaze)
+
+add_library(nest_server STATIC
+  app/server/ExpenseRequest.cpp
+  app/server/HealthListener.cpp
+  app/server/Server.cpp
+  app/server/ServerOptions.cpp
+)
+target_link_libraries(nest_server
+  PUBLIC nest_access nest_rates
+  PRIVATE Crow::Crow glaze::glaze httplib::httplib nlohmann_json::nlohmann_json Threads::Threads
+)
+
+add_executable(nest-server app/server/main.cpp)
+target_link_libraries(nest-server PRIVATE nest_server)
+
+add_executable(nest-admin app/admin/main.cpp)
+target_link_libraries(nest-admin PRIVATE nest_admin_options)
+
 if(NEST_BUILD_TESTS)
   find_package(Catch2 3 CONFIG REQUIRED)
   enable_testing()
@@ -73,21 +96,24 @@ if(NEST_BUILD_TESTS)
     test/AdjustmentStoreTest.cpp
     test/AuditHistoryTest.cpp
     test/BillStoreTest.cpp
+    test/AdminOptionsTest.cpp
     test/BalanceProjectionTest.cpp
     test/BudgetStoreTest.cpp
     test/CalendarTest.cpp
     test/CatalogStoreTest.cpp
     test/ExchangeRateTest.cpp
+    test/ExpenseRequestTest.cpp
     test/ExpenseStoreTest.cpp
     test/LedgerFixture.cpp
     test/LedgerStoreTest.cpp
     test/MembersTest.cpp
     test/MemoryStoreTest.cpp
     test/MigrationTest.cpp
+    test/ServerOptionsTest.cpp
     test/TestSupport.cpp
   )
   target_link_libraries(nest-tests
-    PRIVATE nest_rates nest_access_test_support Catch2::Catch2WithMain
+    PRIVATE nest_server nest_admin_options nest_access_test_support Catch2::Catch2WithMain
   )
 
   include(Catch)
