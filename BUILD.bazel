@@ -1,4 +1,5 @@
 load("@aobus_toolchain//rules/linux:cxx.bzl", "CXX26")
+load("@aobus_toolchain//rules/testing:defs.bzl", "python_process_test")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
@@ -285,9 +286,53 @@ cc_test(
     ],
 )
 
+cc_binary(
+    name = "nest-test-server",
+    testonly = True,
+    srcs = ["test/integration/TestServer.cpp"],
+    cxxopts = CXXOPTS,
+    deps = [
+        ":access",
+        ":core",
+        ":rates",
+        ":server",
+    ],
+)
+
+cc_binary(
+    name = "nest-test-access",
+    testonly = True,
+    srcs = ["test/integration/TestAccess.cpp"],
+    cxxopts = CXXOPTS,
+    deps = [
+        ":access_test_support",
+        "@sdk//:nlohmann_json",
+    ],
+)
+
 filegroup(
     name = "web",
     srcs = glob(["web/**"]),
+)
+
+python_process_test(
+    name = "cli",
+    timeout = "moderate",
+    args = [
+        "$(rootpath :nest-server)",
+        "$(rootpath :nest-admin)",
+        "web",
+        "$(rootpath :nest-test-server)",
+        "$(rootpath :nest-test-access)",
+    ],
+    data = [
+        ":nest-admin",
+        ":nest-server",
+        ":nest-test-access",
+        ":nest-test-server",
+        ":web",
+    ],
+    script = "test/integration/cli_test.py",
 )
 
 sh_test(
