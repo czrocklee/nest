@@ -1,0 +1,116 @@
+load("@aobus_toolchain//rules/linux:cxx.bzl", "CXX26")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+CXXOPTS = CXX26 + [
+    "-Wall",
+    "-Wextra",
+    "-Wpedantic",
+    "-Werror=return-type",
+]
+
+GLAZE_CXXOPTS = CXXOPTS + ["-Wno-missing-braces"]
+
+cc_library(
+    name = "json",
+    hdrs = ["include/nest/detail/Json.h"],
+    strip_include_prefix = "include",
+    deps = ["@sdk//:glaze"],
+)
+
+cc_library(
+    name = "core",
+    srcs = [
+        "lib/AdjustmentStore.cpp",
+        "lib/AuditHistory.cpp",
+        "lib/AuditLog.h",
+        "lib/BalanceProjection.cpp",
+        "lib/BillStore.cpp",
+        "lib/BudgetStore.cpp",
+        "lib/Calendar.cpp",
+        "lib/CatalogStore.cpp",
+        "lib/Currency.cpp",
+        "lib/Database.cpp",
+        "lib/Error.cpp",
+        "lib/ExpenseStore.cpp",
+        "lib/LedgerStore.cpp",
+        "lib/MemoryStore.cpp",
+        "lib/Migration.cpp",
+        "lib/Sha256.cpp",
+        "lib/Sha256.h",
+        "lib/SqliteError.cpp",
+        "lib/SqliteError.h",
+        "lib/SqliteValue.h",
+        "lib/Text.cpp",
+        "lib/Uuid.cpp",
+    ],
+    hdrs = [
+        "include/nest/AdjustmentStore.h",
+        "include/nest/AuditHistory.h",
+        "include/nest/BalanceProjection.h",
+        "include/nest/BillStore.h",
+        "include/nest/BudgetStore.h",
+        "include/nest/Calendar.h",
+        "include/nest/CatalogStore.h",
+        "include/nest/Currency.h",
+        "include/nest/Database.h",
+        "include/nest/Error.h",
+        "include/nest/ExpenseStore.h",
+        "include/nest/LedgerStore.h",
+        "include/nest/MemoryStore.h",
+        "include/nest/Migration.h",
+        "include/nest/Uuid.h",
+        "include/nest/detail/Text.h",
+    ],
+    cxxopts = GLAZE_CXXOPTS,
+    implementation_deps = [
+        ":json",
+        "@sdk//:crypto",
+        "@sdk//:glaze",
+        "@sdk//:sqlite",
+    ],
+    linkstatic = True,
+    strip_include_prefix = "include",
+    deps = ["@sdk//:sqlitecpp"],
+)
+
+cc_library(
+    name = "test_support",
+    testonly = True,
+    srcs = ["test/TestSupport.cpp"],
+    hdrs = ["test/TestSupport.h"],
+    cxxopts = CXXOPTS,
+    linkstatic = True,
+    deps = [
+        ":core",
+        "@sdk//:sqlitecpp",
+        "@test_sdk//:catch2",
+    ],
+)
+
+cc_test(
+    name = "core_tests",
+    srcs = [
+        "test/AdjustmentStoreTest.cpp",
+        "test/AuditHistoryTest.cpp",
+        "test/BalanceProjectionTest.cpp",
+        "test/BillStoreTest.cpp",
+        "test/BudgetStoreTest.cpp",
+        "test/CalendarTest.cpp",
+        "test/CatalogStoreTest.cpp",
+        "test/ExpenseStoreTest.cpp",
+        "test/LedgerFixture.cpp",
+        "test/LedgerFixture.h",
+        "test/LedgerStoreTest.cpp",
+        "test/MemoryStoreTest.cpp",
+        "test/MigrationTest.cpp",
+    ],
+    cxxopts = CXXOPTS,
+    deps = [
+        ":core",
+        ":test_support",
+        "@sdk//:sqlite",
+        "@sdk//:sqlitecpp",
+        "@test_sdk//:catch2",
+    ],
+)

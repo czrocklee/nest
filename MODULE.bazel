@@ -1,0 +1,42 @@
+module(name = "nest")
+
+bazel_dep(name = "aobus_toolchain")
+bazel_dep(name = "rules_cc", version = "0.2.27")
+bazel_dep(name = "rules_shell", version = "0.6.1")
+
+git_override(
+    module_name = "aobus_toolchain",
+    commit = "2bd8cda3589971f3a6cfbd00854f2c5408bcd064",
+    remote = "https://github.com/czrocklee/aobus-toolchain.git",
+)
+
+linux_sdk = use_repo_rule("@aobus_toolchain//rules/linux:sdk.bzl", "linux_sdk")
+
+linux_sdk(
+    name = "sdk",
+    manifest_env = "NEST_SDK",
+)
+
+linux_sdk(
+    name = "test_sdk",
+    manifest_env = "NEST_TEST_SDK",
+)
+
+llvm_sdk = use_repo_rule("@aobus_toolchain//rules/llvm:repositories.bzl", "llvm_sdk")
+
+llvm_sdk(
+    name = "local_llvm_sdk",
+    dev_dependency = True,
+)
+
+# Fetch the plugin only for lint. git_repository skips its MODULE, so supply @platforms here.
+bazel_dep(name = "platforms", version = "1.0.0", dev_dependency = True)
+
+git_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:git.bzl", "git_repository")
+
+git_repository(
+    name = "aobus_tidy",
+    commit = "418075f02e71721ec104ea045339da77b760ec9f",
+    dev_dependency = True,
+    remote = "https://github.com/czrocklee/aobus-tidy.git",
+)
