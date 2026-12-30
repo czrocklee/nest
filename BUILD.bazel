@@ -1,4 +1,5 @@
 load("@aobus_toolchain//rules/linux:cxx.bzl", "CXX26")
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 
@@ -75,6 +76,130 @@ cc_library(
 )
 
 cc_library(
+    name = "https_get",
+    srcs = ["lib/HttpsGet.cpp"],
+    hdrs = ["lib/HttpsGet.h"],
+    cxxopts = CXXOPTS,
+    implementation_deps = ["@sdk//:httplib"],
+    linkstatic = True,
+    deps = [":core"],
+)
+
+cc_library(
+    name = "access",
+    srcs = [
+        "lib/AccessVerifier.cpp",
+        "lib/JwksClient.cpp",
+        "lib/Members.cpp",
+    ],
+    hdrs = [
+        "include/nest/AccessVerifier.h",
+        "include/nest/JwksClient.h",
+        "include/nest/Members.h",
+    ],
+    cxxopts = CXXOPTS,
+    implementation_deps = [
+        ":https_get",
+        "@sdk//:jwt-cpp",
+        "@sdk//:nlohmann_json",
+    ],
+    linkstatic = True,
+    strip_include_prefix = "include",
+    deps = [":core"],
+)
+
+cc_library(
+    name = "rates",
+    srcs = ["lib/ExchangeRate.cpp"],
+    hdrs = ["include/nest/ExchangeRate.h"],
+    cxxopts = GLAZE_CXXOPTS,
+    implementation_deps = [
+        ":https_get",
+        "@sdk//:glaze",
+    ],
+    linkstatic = True,
+    strip_include_prefix = "include",
+    deps = [":core"],
+)
+
+cc_library(
+    name = "command_line",
+    srcs = ["app/CommandLine.cpp"],
+    hdrs = ["app/CommandLine.h"],
+    cxxopts = CXXOPTS,
+    linkstatic = True,
+    deps = [":core"],
+)
+
+cc_library(
+    name = "admin_options",
+    srcs = ["app/admin/AdminOptions.cpp"],
+    hdrs = ["app/admin/AdminOptions.h"],
+    cxxopts = GLAZE_CXXOPTS,
+    implementation_deps = [
+        ":command_line",
+        "@sdk//:glaze",
+    ],
+    linkstatic = True,
+    deps = [":core"],
+)
+
+cc_binary(
+    name = "nest-admin",
+    srcs = ["app/admin/main.cpp"],
+    cxxopts = CXXOPTS,
+    deps = [
+        ":admin_options",
+        ":core",
+        "@sdk//:sqlitecpp",
+    ],
+)
+
+cc_library(
+    name = "server",
+    srcs = [
+        "app/server/HealthListener.cpp",
+        "app/server/HealthListener.h",
+        "app/server/RequestBody.cpp",
+        "app/server/Server.cpp",
+        "app/server/ServerOptions.cpp",
+    ],
+    hdrs = [
+        "app/server/RequestBody.h",
+        "app/server/Server.h",
+        "app/server/ServerOptions.h",
+    ],
+    cxxopts = GLAZE_CXXOPTS,
+    implementation_deps = [
+        ":command_line",
+        ":json",
+        "@sdk//:crow",
+        "@sdk//:glaze",
+        "@sdk//:httplib",
+        "@sdk//:nlohmann_json",
+        "@sdk//:sqlitecpp",
+    ],
+    linkstatic = True,
+    deps = [
+        ":access",
+        ":core",
+        ":rates",
+    ],
+)
+
+cc_binary(
+    name = "nest-server",
+    srcs = ["app/server/main.cpp"],
+    cxxopts = CXXOPTS,
+    deps = [
+        ":access",
+        ":core",
+        ":rates",
+        ":server",
+    ],
+)
+
+cc_library(
     name = "test_support",
     testonly = True,
     srcs = ["test/TestSupport.cpp"],
@@ -110,6 +235,50 @@ cc_test(
         ":core",
         ":test_support",
         "@sdk//:sqlite",
+        "@sdk//:sqlitecpp",
+        "@test_sdk//:catch2",
+    ],
+)
+
+cc_library(
+    name = "access_test_support",
+    testonly = True,
+    srcs = ["test/AccessTestSupport.cpp"],
+    hdrs = ["test/AccessTestSupport.h"],
+    cxxopts = CXXOPTS,
+    implementation_deps = ["@sdk//:crypto"],
+    linkstatic = True,
+    deps = [
+        ":access",
+        ":core",
+        "@sdk//:jwt-cpp",
+        "@sdk//:nlohmann_json",
+    ],
+)
+
+cc_test(
+    name = "app_tests",
+    size = "small",
+    srcs = [
+        "test/AccessVerifierTest.cpp",
+        "test/AdminOptionsTest.cpp",
+        "test/ExchangeRateTest.cpp",
+        "test/JwksClientTest.cpp",
+        "test/MembersTest.cpp",
+        "test/RequestBodyTest.cpp",
+        "test/ServerOptionsTest.cpp",
+    ],
+    cxxopts = CXXOPTS,
+    deps = [
+        ":access",
+        ":access_test_support",
+        ":admin_options",
+        ":core",
+        ":rates",
+        ":server",
+        ":test_support",
+        "@sdk//:jwt-cpp",
+        "@sdk//:nlohmann_json",
         "@sdk//:sqlitecpp",
         "@test_sdk//:catch2",
     ],
