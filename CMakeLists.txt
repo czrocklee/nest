@@ -14,8 +14,11 @@ find_package(glaze CONFIG REQUIRED)
 add_compile_options(-Wall -Wextra -Wpedantic -Werror=return-type)
 
 add_library(nest_core STATIC
+  lib/AdjustmentStore.cpp
+  lib/AuditHistory.cpp
   lib/BillStore.cpp
   lib/BalanceProjection.cpp
+  lib/BudgetStore.cpp
   lib/Calendar.cpp
   lib/CatalogStore.cpp
   lib/Currency.cpp
@@ -23,6 +26,7 @@ add_library(nest_core STATIC
   lib/Error.cpp
   lib/ExpenseStore.cpp
   lib/LedgerStore.cpp
+  lib/MemoryStore.cpp
   lib/Migration.cpp
   lib/Sha256.cpp
   lib/SqliteError.cpp
@@ -36,13 +40,17 @@ if(NEST_BUILD_TESTS)
   enable_testing()
 
   add_executable(nest-tests
+    test/AdjustmentStoreTest.cpp
+    test/AuditHistoryTest.cpp
     test/BillStoreTest.cpp
     test/BalanceProjectionTest.cpp
+    test/BudgetStoreTest.cpp
     test/CalendarTest.cpp
     test/CatalogStoreTest.cpp
     test/ExpenseStoreTest.cpp
     test/LedgerFixture.cpp
     test/LedgerStoreTest.cpp
+    test/MemoryStoreTest.cpp
     test/MigrationTest.cpp
     test/TestSupport.cpp
   )
